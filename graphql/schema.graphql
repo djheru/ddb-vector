@@ -46,6 +46,11 @@ type SearchResult {
 type SearchOutput {
   query: String!
   cuisine: String
+  cuisines: [String!]
+  excludeCuisines: [String!]
+  maxPrepTimeMinutes: Int
+  maxCookTimeMinutes: Int
+  minServings: Int
   results: [SearchResult!]!
   nextCursor: String
 }
@@ -80,7 +85,17 @@ input RecipeInput {
 type Query {
   getRecipe(recipeId: ID!): Recipe
   listRecipes(pageSize: Int, cursor: String): RecipePage
-  searchRecipes(query: String!, cuisine: String, topK: Int, cursor: String): SearchOutput
+  searchRecipes(
+    query: String!
+    cuisine: String
+    cuisines: [String!]
+    excludeCuisines: [String!]
+    maxPrepTimeMinutes: Int
+    maxCookTimeMinutes: Int
+    minServings: Int
+    topK: Int
+    cursor: String
+  ): SearchOutput
 }
 
 type Mutation {

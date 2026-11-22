@@ -3,7 +3,14 @@ import { DynamoDBClient, SearchVectorsCommand } from "@aws-sdk/client-dynamodb";
 import { mockClient } from "aws-sdk-client-mock";
 import { beforeEach, describe, expect, it } from "vitest";
 import { handler } from "../../functions/search-recipes/index";
-import { apiEvent, embeddingResponse, setHandlerEnv, storedItem, TEST_UUID } from "./helpers";
+import {
+  apiEvent,
+  embeddingResponse,
+  parseBody,
+  setHandlerEnv,
+  storedItem,
+  TEST_UUID,
+} from "./helpers";
 
 const ddbMock = mockClient(DynamoDBClient);
 const bedrockMock = mockClient(BedrockRuntimeClient);
@@ -190,6 +197,105 @@ describe("search-recipes handler", () => {
     const body = parseSearchBody(response.body);
     expect(body.cuisine).toBe("mexican");
     expect(body.results).toEqual([]);
+  });
+
+  it("sends one combined SearchConditionExpression for several filters", async () => {
+    ddbMock.on(SearchVectorsCommand).resolves({ SearchResults: [] });
+
+    await handler(
+      apiEvent({
+        body: {
+          query: "stew",
+          cuisines: ["vietnamese", "thai"],
+          maxPrepTimeMinutes: 15,
+          maxCookTimeMinutes: 20,
+          minServings: 4,
+        },
+      }),
+    );
+
+    const input = ddbMock.commandCalls(SearchVectorsCommand)[0]!.args[0].input;
+    expect(input.SearchConditionExpression).toBe(
+      "cuisine IN (:cuisine0, :cuisine1) AND prepTimeMinutes <= :maxPrepTimeMinutes AND cookTimeMinutes <= :maxCookTimeMinutes AND servings >= :minServings",
+    );
+    expect(input.ExpressionAttributeValues).toEqual({
+      ":cuisine0": { S: "thai" },
+      ":cuisine1": { S: "vietnamese" },
+      ":maxPrepTimeMinutes": { N: "15" },
+      ":maxCookTimeMinutes": { N: "20" },
+      ":minServings": { N: "4" },
+    });
+  });
+
+  it("returns each supplied filter, with lists normalized", async () => {
+    ddbMock.on(SearchVectorsCommand).resolves({ SearchResults: [] });
+
+    const response = await handler(
+      apiEvent({
+        body: { query: "stew", excludeCuisines: ["thai", "greek", "thai"], maxPrepTimeMinutes: 0 },
+      }),
+    );
+
+    expect(response.statusCode).toBe(200);
+    expect(parseBody(response.body)).toEqual({
+      query: "stew",
+      excludeCuisines: ["greek", "thai"],
+      maxPrepTimeMinutes: 0,
+      results: [],
+    });
+  });
+
+  it("rejects an invalid filter with 400 before calling Bedrock", async () => {
+    const response = await handler(
+      apiEvent({ body: { query: "stew", cuisine: "thai", cuisines: ["thai"] } }),
+    );
+
+    expect(response.statusCode).toBe(400);
+    expect(parseBody(response.body)).toEqual({
+      error: "Use only one of cuisine, cuisines, excludeCuisines",
+    });
+    expect(bedrockMock.commandCalls(InvokeModelCommand)).toHaveLength(0);
+  });
+
+  it("binds the cursor to the filters, independent of list order", async () => {
+    ddbMock.on(SearchVectorsCommand).resolves({ SearchResults: pool(5) });
+    const filters = { cuisines: ["thai", "mexican"], maxPrepTimeMinutes: 30 };
+
+    const first = parseSearchBody(
+      (await handler(apiEvent({ body: { query: "stew", topK: 2, ...filters } }))).body,
+    );
+    expect(first.nextCursor).toBeDefined();
+
+    const reordered = await handler(
+      apiEvent({
+        body: {
+          query: "stew",
+          topK: 2,
+          cuisines: ["mexican", "thai", "thai"],
+          maxPrepTimeMinutes: 30,
+          cursor: first.nextCursor,
+        },
+      }),
+    );
+    expect(reordered.statusCode).toBe(200);
+    expect(parseSearchBody(reordered.body).results.map((result) => result.name)).toEqual([
+      "Recipe 2",
+      "Recipe 3",
+    ]);
+
+    const changed = await handler(
+      apiEvent({
+        body: { query: "stew", topK: 2, ...filters, maxPrepTimeMinutes: 31, cursor: first.nextCursor },
+      }),
+    );
+    expect(changed.statusCode).toBe(400);
+
+    const dropped = await handler(
+      apiEvent({
+        body: { query: "stew", topK: 2, cuisines: filters.cuisines, cursor: first.nextCursor },
+      }),
+    );
+    expect(dropped.statusCode).toBe(400);
   });
 
   it("sorts results by similarity descending", async () => {

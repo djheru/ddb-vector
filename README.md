@@ -148,6 +148,43 @@ matches typically score in the 0.2-0.3 band, and only queries sharing
 vocabulary with the recipe text score much higher. Phrase-shaped queries
 ("hearty chicken dinner") work far better than single keywords ("poultry").
 
+## Search filters
+
+Search accepts optional filters. DynamoDB applies them inside the vector
+index, before it ranks the candidates. All filters are combined with `AND`.
+
+| Field | Type | Bounds | Effect |
+| --- | --- | --- | --- |
+| `cuisine` | string | recipe `cuisine` rules | Only this cuisine |
+| `cuisines` | array of string | 1-10 items | Only these cuisines |
+| `excludeCuisines` | array of string | 1-10 items | Every cuisine except these |
+| `maxPrepTimeMinutes` | integer | 0-10080 | `prepTimeMinutes` at or below the value |
+| `maxCookTimeMinutes` | integer | 0-10080 | `cookTimeMinutes` at or below the value |
+| `minServings` | integer | 1-1000 | `servings` at or above the value |
+
+- Use at most one of `cuisine`, `cuisines`, `excludeCuisines`. More than one
+  returns 400.
+- Cuisine matching is exact and case-sensitive.
+- A value outside its bounds returns 400. The API does not clamp filter values.
+- The response returns each filter that the request used. Lists come back
+  sorted, with duplicates removed.
+- A recipe saved without times stores `0`, so it passes every max-time filter.
+  A recipe saved without servings stores `1`.
+
+Example request body for `POST /recipes/search`:
+
+```json
+{
+  "query": "quick weeknight dinner",
+  "cuisines": ["thai", "vietnamese"],
+  "maxPrepTimeMinutes": 15,
+  "maxCookTimeMinutes": 20,
+  "minServings": 4
+}
+```
+
+The GraphQL `searchRecipes` query takes the same filters as arguments.
+
 ## Listing and pagination
 
 `GET /recipes` returns a cursor-paginated list ordered by name, backed by a
@@ -160,8 +197,8 @@ list until re-written (re-run the seeder if that matters to you).
 Search paginates too: `topK` (1-25, default 5) is the page size and responses
 include `nextCursor` while more matches remain. The vector engine has no
 native pagination, so each page re-runs the search over the engine's 100-result
-candidate pool and slices it; a cursor is bound to the exact query and cuisine
-it was issued for (using it with a different query returns 400), and paging
+candidate pool and slices it; a cursor is bound to the exact query and filters
+it was issued for (using it with a different query or filter returns 400), and paging
 beyond 100 candidates is not possible. Cursors are opaque and short-lived by
 nature; ordering across pages is best-effort if the underlying data changes
 mid-walk.

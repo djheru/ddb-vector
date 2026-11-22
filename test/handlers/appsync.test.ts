@@ -165,6 +165,58 @@ describe("appsync lambdalith handler", () => {
     expect(input.ExpressionAttributeValues).toEqual({ ":cuisine": { S: "mexican" } });
   });
 
+  it("treats null for every optional search argument as absent", async () => {
+    bedrockMock.on(InvokeModelCommand).resolves(embeddingResponse([0.5, -0.25]));
+    ddbMock.on(SearchVectorsCommand).resolves({ SearchResults: [] });
+
+    const data = dataOf(
+      await invoke("Query", "searchRecipes", {
+        query: "something spicy",
+        cuisine: null,
+        cuisines: null,
+        excludeCuisines: null,
+        maxPrepTimeMinutes: null,
+        maxCookTimeMinutes: null,
+        minServings: null,
+        topK: null,
+        cursor: null,
+      }),
+    );
+
+    expect(data).toEqual({ query: "something spicy", results: [] });
+    const input = ddbMock.commandCalls(SearchVectorsCommand)[0]!.args[0].input;
+    expect(input.SearchConditionExpression).toBeUndefined();
+  });
+
+  it("passes the new filters through Query.searchRecipes", async () => {
+    bedrockMock.on(InvokeModelCommand).resolves(embeddingResponse([0.5, -0.25]));
+    ddbMock.on(SearchVectorsCommand).resolves({ SearchResults: [] });
+
+    await invoke("Query", "searchRecipes", { query: "something spicy", cuisines: ["thai", "mexican"] });
+    await invoke("Query", "searchRecipes", {
+      query: "something spicy",
+      excludeCuisines: ["mexican"],
+      maxPrepTimeMinutes: 15,
+      maxCookTimeMinutes: 20,
+      minServings: 2,
+    });
+
+    const calls = ddbMock.commandCalls(SearchVectorsCommand);
+    expect(calls[0]!.args[0].input.SearchConditionExpression).toBe("cuisine IN (:cuisine0, :cuisine1)");
+    expect(calls[1]!.args[0].input.SearchConditionExpression).toBe(
+      "NOT (cuisine IN (:excluded0)) AND prepTimeMinutes <= :maxPrepTimeMinutes AND cookTimeMinutes <= :maxCookTimeMinutes AND servings >= :minServings",
+    );
+  });
+
+  it("returns a ValidationError envelope for conflicting cuisine arguments", async () => {
+    const error = errorOf(
+      await invoke("Query", "searchRecipes", { query: "stew", cuisine: "thai", cuisines: ["thai"] }),
+    );
+
+    expect(error.type).toBe("ValidationError");
+    expect(error.message).toBe("Use only one of cuisine, cuisines, excludeCuisines");
+  });
+
   it("resolves Query.listRecipes with a numeric GraphQL pageSize", async () => {
     ddbMock.on(QueryCommand).resolves({
       Items: [storedItem(TEST_UUID, "Spicy Chicken Stew", "mexican")],

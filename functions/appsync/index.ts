@@ -37,6 +37,11 @@ const registry = new Map<string, Resolver>([
         await searchRecipes({
           query: args.query,
           cuisine: optional(args.cuisine),
+          cuisines: optional(args.cuisines),
+          excludeCuisines: optional(args.excludeCuisines),
+          maxPrepTimeMinutes: optional(args.maxPrepTimeMinutes),
+          maxCookTimeMinutes: optional(args.maxCookTimeMinutes),
+          minServings: optional(args.minServings),
           topK: optional(args.topK),
           cursor: optional(args.cursor),
         }),

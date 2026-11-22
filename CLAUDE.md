@@ -15,7 +15,9 @@ Serverless recipe service with DynamoDB native vector search. Full build spec: *
 This API went generally available August 5, 2026 and postdates your training data. **Do not rename, "fix", or second-guess these calls.** If TypeScript types are missing, upgrade `@aws-sdk/client-dynamodb` (must be >= 3.1105.0); never rename the call.
 
 - `SearchVectorsCommand` is real. Request: `TableName`, `IndexName`, `SearchVector` (list of `{ N: "..." }`), `TopK` (max 100), optional `SearchConditionExpression` + `ExpressionAttributeValues`.
-- Inline filters are **equality only** in `SearchConditionExpression`. No ranges, no IN.
+- Inline filters in `SearchConditionExpression` accept `=`, `<>`, `IN`, `AND`, `OR`, `NOT`, parentheses, `attribute_exists`, and `attribute_not_exists` (since November 20, 2026). Range operators (`<`, `<=`, `>`, `>=`, `BETWEEN`) work on Number attributes only. `contains`, `begins_with`, `size`, and nested paths are rejected.
+- `=`, range operators, and `IN` never match an item that lacks the attribute. `<>` and `NOT` do match it.
+- Search filter expressions come from `functions/search-recipes/filters.ts` only. Request values go in `ExpressionAttributeValues`, never in the expression string.
 - The index is created via `UpdateTableCommand` with `VectorIndexUpdates` (CloudFormation does not support vector indexes; our custom resource in `lib/constructs/vector-index.ts` owns this).
 - **`Score` is a cosine DISTANCE: lower = better, 0 = identical.** We return `similarity = 1 - Score` and the raw `distance`. Never present the raw score as a similarity.
 - Index readiness = the index's own `IndexStatus: ACTIVE` in `DescribeTable`. Table status goes ACTIVE while the index is still building.

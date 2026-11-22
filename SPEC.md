@@ -47,13 +47,13 @@ DynamoDB vector search went **generally available on August 5, 2026**. It is new
      IndexName: "RecipeEmbeddingIndex",
      SearchVector: queryVector.map(v => ({ N: String(v) })),  // AttributeValue list
      TopK: 5,                                                  // max 100
-     // optional inline filter — equality only:
+     // optional inline filter:
      SearchConditionExpression: "cuisine = :cuisine",
      ExpressionAttributeValues: { ":cuisine": { S: "italian" } }
    }
    ```
 
-   The response contains `SearchResults`, each with `Item` (marshalled attributes) and `Score`. Inline filters support **only the equality operator** in `SearchConditionExpression`; ranges, `IN`, and inequality are not available.
+   The response contains `SearchResults`, each with `Item` (marshalled attributes) and `Score`. Inline filters in `SearchConditionExpression` accept `=`, `<>`, `IN`, `AND`, `OR`, `NOT`, parentheses, `attribute_exists`, and `attribute_not_exists`. Range operators (`<`, `<=`, `>`, `>=`, `BETWEEN`) work on Number attributes only. `contains`, `begins_with`, `size`, and nested paths are rejected. `=`, range operators, and `IN` never match an item that lacks the attribute; `<>` and `NOT` do match it (changed 2026-11-20; see Section 18).
 
 9. **Score semantics — critical:** for the `COSINE` distance function, `Score` is a **distance**: lower is better, `0` means identical vectors. It is not a similarity. (Only the dot-product distance function has higher-is-better scores.) All response shaping in Section 8 depends on getting this right.
 10. **`SearchVectors` does not return the vector attribute by default**, even with `Projection: ALL`. No code is needed to strip embeddings from search results. (The plain `GetItem` path still returns it, so the get handler must strip it.)
@@ -266,11 +266,11 @@ As the reference: conditional `DeleteItem` on `attribute_exists(recipeId)`, `Con
 
 ### 8.6 search-recipes — `POST /recipes/search`
 
-1. Validate `query` (string, 1–1000 chars). Clamp `topK` to 1–25, default 5. Validate optional `cuisine` against the same pattern as the recipe field.
+1. Validate `query` (string, 1–1000 chars). Clamp `topK` to 1–25, default 5. Validate the optional filters (`cuisine`, `cuisines`, `excludeCuisines`, `maxPrepTimeMinutes`, `maxCookTimeMinutes`, `minServings`) through `functions/search-recipes/filters.ts`; an invalid filter returns 400 (see Section 18).
 2. Embed the query with the shared module (identical model + dimensions as write time — this invariant is what makes the search meaningful).
-3. `SearchVectorsCommand` per ground truth 8; include `SearchConditionExpression`/`ExpressionAttributeValues` only when `cuisine` was provided.
+3. `SearchVectorsCommand` per ground truth 8; include `SearchConditionExpression`/`ExpressionAttributeValues` only when at least one filter was provided. `filters.ts` builds the expression; the conditions are joined with `AND`.
 4. For each result: `distance = Score`, `similarity = 1 − Score` (round to 4 decimal places). Drop results with `similarity < SIMILARITY_THRESHOLD`. Map item attributes to the response shape (recipeId, name, cuisine, description, dietary, prepTimeMinutes, cookTimeMinutes, servings, similarity, distance).
-5. Return 200 `{ query, cuisine?, results }`. An empty `results` array is a valid, expected outcome.
+5. Return 200 `{ query, <each supplied filter>, results, nextCursor? }`. An empty `results` array is a valid, expected outcome.
 6. Map Bedrock input-validation errors to 400; everything else unexpected to the sanitized 500.
 
 ## 9. Seed and smoke scripts
@@ -451,5 +451,30 @@ No frontend, no CORS, no vector index partition key (single-tenant demo scale; d
 Added after initial delivery, superseding the original "no pagination of search results" non-goal:
 
 - `GET /recipes` (list-recipes function) returns a cursor-paginated, name-ordered list backed by a sparse GSI `RecipeListIndex` (partition key `entityType` = `"RECIPE"`, sort key `name`, projection INCLUDE of all public attributes, never the embedding). IAM: exactly `dynamodb:Query` on the index ARN. Items written before the index existed lack `entityType` and stay invisible until re-written.
-- `POST /recipes/search` accepts an optional `cursor`; `topK` (1-25, default 5) is the page size. `SearchVectors` has no native pagination (`TopK` cap 100), so each page fetches the full 100-candidate pool and slices at the cursor offset. Cursors carry a fingerprint binding them to their exact query and cuisine; mismatches return 400. Paging beyond 100 candidates is not possible.
+- `POST /recipes/search` accepts an optional `cursor`; `topK` (1-25, default 5) is the page size. `SearchVectors` has no native pagination (`TopK` cap 100), so each page fetches the full 100-candidate pool and slices at the cursor offset. Cursors carry a fingerprint binding them to their exact query and filters; mismatches return 400. Paging beyond 100 candidates is not possible.
 - Cursors are opaque base64url JSON, validated structurally server-side. Gateway request validators do not check query-parameter ranges, so the list handler rejects out-of-contract `pageSize` with 400 rather than clamping.
+
+## 18. Addendum: search filters (2026-11-22)
+
+On 2026-11-20, DynamoDB vector search added `<>`, `IN`, `NOT`, `OR`, and Number range operators to `SearchConditionExpression`. Search now accepts five more optional filters, on the REST API and the GraphQL API. Design record: `docs/superpowers/specs/2026-11-22-search-filters-design.md`.
+
+| Field | Type | Bounds | Condition sent to DynamoDB |
+| --- | --- | --- | --- |
+| `cuisine` | string | recipe `cuisine` rules | `cuisine = :cuisine` |
+| `cuisines` | array of string | 1-10 items, each item follows the `cuisine` rules | `cuisine IN (:cuisine0, :cuisine1, ...)` |
+| `excludeCuisines` | array of string | 1-10 items, each item follows the `cuisine` rules | `NOT (cuisine IN (:excluded0, :excluded1, ...))` |
+| `maxPrepTimeMinutes` | integer | 0-10080 | `prepTimeMinutes <= :maxPrepTimeMinutes` |
+| `maxCookTimeMinutes` | integer | 0-10080 | `cookTimeMinutes <= :maxCookTimeMinutes` |
+| `minServings` | integer | 1-1000 | `servings >= :minServings` |
+
+Rules:
+
+- A request uses at most one of `cuisine`, `cuisines`, `excludeCuisines`. More than one returns 400.
+- The handler joins the conditions with `AND`, in the table order. With no filter it sends no `SearchConditionExpression`.
+- The handler removes duplicates from each list and sorts the list before use. The response returns the normalized list.
+- Cuisine matching is exact and case-sensitive.
+- A value of the wrong type or outside its bounds returns 400, and the message names the field. Filter values are not clamped. `topK` keeps its clamp.
+
+The cursor fingerprint covers the query and every normalized filter: a JSON array with one fixed position per field, then SHA-256, then the first 16 hex characters. A cursor used with a different filter returns 400 `cursor does not match this query`.
+
+A recipe saved without times stores 0 and passes every max-time filter. A recipe saved without servings stores 1.

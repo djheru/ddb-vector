@@ -11,9 +11,6 @@ import {
 import { success, validationFailure } from "../shared/results";
 import type { CoreResult } from "../shared/results";
 import {
-  CUISINE_MAX_LENGTH,
-  CUISINE_MIN_LENGTH,
-  CUISINE_PATTERN,
   CURSOR_MAX_LENGTH,
   QUERY_MAX_LENGTH,
   QUERY_MIN_LENGTH,
@@ -22,6 +19,8 @@ import {
   TOP_K_MAX,
   TOP_K_MIN,
 } from "../shared/types";
+import type { SearchFilters } from "../shared/types";
+import { buildSearchCondition, parseSearchFilters } from "./filters";
 
 const dynamodb = new DynamoDBClient({});
 
@@ -44,9 +43,9 @@ export interface SearchResultShape {
   distance: number;
 }
 
-export interface SearchRecipesOutput {
+/** The response returns each filter that the caller supplied, lists normalized. */
+export interface SearchRecipesOutput extends SearchFilters {
   query: string;
-  cuisine?: string;
   results: SearchResultShape[];
   nextCursor?: string;
 }
@@ -54,7 +53,7 @@ export interface SearchRecipesOutput {
 export const searchRecipes = async (
   request: Record<string, unknown>,
 ): Promise<CoreResult<SearchRecipesOutput>> => {
-  const { query, cuisine, topK, cursor } = request;
+  const { query, topK, cursor } = request;
   if (
     typeof query !== "string" ||
     query.length < QUERY_MIN_LENGTH ||
@@ -64,15 +63,9 @@ export const searchRecipes = async (
       `query must be a string of ${QUERY_MIN_LENGTH}-${QUERY_MAX_LENGTH} characters`,
     );
   }
-  if (
-    cuisine !== undefined &&
-    (typeof cuisine !== "string" ||
-      cuisine.length < CUISINE_MIN_LENGTH ||
-      cuisine.length > CUISINE_MAX_LENGTH ||
-      !CUISINE_PATTERN.test(cuisine))
-  ) {
-    return validationFailure("cuisine must match the recipe cuisine format");
-  }
+  const parsedFilters = parseSearchFilters(request);
+  if (!parsedFilters.ok) return parsedFilters;
+  const filters = parsedFilters.value;
   if (topK !== undefined && (typeof topK !== "number" || !Number.isInteger(topK))) {
     return validationFailure("topK must be an integer");
   }
@@ -80,8 +73,8 @@ export const searchRecipes = async (
 
   // The engine has no native pagination: every request fetches the full
   // candidate pool (engine cap) and slices it at a cursor offset. The cursor
-  // carries a fingerprint binding it to this exact query and filter.
-  const fingerprint = searchFingerprint(query, cuisine);
+  // carries a fingerprint binding it to this exact query and filters.
+  const fingerprint = searchFingerprint(query, filters);
   let offset = 0;
   if (cursor !== undefined) {
     if (typeof cursor !== "string" || cursor.length > CURSOR_MAX_LENGTH) {
@@ -114,10 +107,9 @@ export const searchRecipes = async (
       IndexName: requireEnv("VECTOR_INDEX_NAME"),
       SearchVector: queryVector.map((component) => ({ N: String(component) })),
       TopK: SEARCH_CANDIDATE_POOL_SIZE,
-      ...(cuisine !== undefined && {
-        SearchConditionExpression: "cuisine = :cuisine",
-        ExpressionAttributeValues: { ":cuisine": { S: cuisine } },
-      }),
+      // Undefined when the request has no filter: the command then carries no
+      // SearchConditionExpression at all.
+      ...buildSearchCondition(filters),
     }),
   );
 
@@ -153,7 +145,7 @@ export const searchRecipes = async (
 
   logInfo("search complete", {
     query,
-    cuisine,
+    filters,
     topK: clampedTopK,
     offset,
     poolSize: pool.length,
@@ -161,7 +153,7 @@ export const searchRecipes = async (
   });
   return success({
     query,
-    ...(cuisine !== undefined && { cuisine }),
+    ...filters,
     results,
     ...(hasMore && { nextCursor: encodeCursor({ offset: nextOffset, fingerprint }) }),
   });
