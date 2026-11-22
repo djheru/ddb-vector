@@ -355,7 +355,8 @@ script:post-response {
 3. **Update Recipe** (seq 3) — `PUT` with a modified description and an extra ingredient; assert 200.
 4. **Search Recipes** (seq 4) — `POST {{baseUrl}}/recipes/search` with `{ "query": "hot and hearty poultry dish" }` (deliberately no keyword overlap with the created recipe); assert 200, plus a `tests` block using chai to assert `res.body.results` is an array and is sorted by `similarity` descending.
 5. **Search With Cuisine Filter** (seq 5) — body `{ "query": "something spicy", "cuisine": "mexican", "topK": 3 }`; assert 200 and a `tests` block asserting every result's `cuisine` equals `mexican`.
-6. **Delete Recipe** (seq 6) — `DELETE {{baseUrl}}/recipes/{{recipeId}}`; assert 200.
+6. **Search With Filters** (seq 6) — body `{ "query": "hot and hearty poultry dish", "cuisines": ["mexican", "thai"], "maxPrepTimeMinutes": 30, "maxCookTimeMinutes": 60, "minServings": 2, "topK": 5 }`; assert 200 and a `tests` block asserting that every result has a `cuisine` in the list, `prepTimeMinutes` at most 30, `cookTimeMinutes` at most 60, and `servings` at least 2. The `graphql/` folder has the same request (seq 6) with the same assertions on `data.searchRecipes.results`.
+7. **Delete Recipe** (seq 7) — `DELETE {{baseUrl}}/recipes/{{recipeId}}`; assert 200.
 
 ### 10.3 `errors/` folder — negative cases
 
@@ -364,6 +365,7 @@ script:post-response {
 3. **Update Missing Recipe** — hardcoded random UUID with a valid body; assert 404 (exercises the conditional write).
 4. **Search Query Too Long** — a `script:pre-request` block runs `bru.setVar("longQuery", "x".repeat(2000));` and the body is `{ "query": "{{longQuery}}" }`; assert 400 (rejected at the gateway by `maxLength`, never reaches Bedrock).
 5. **Wrong Api Key** — request-level `headers { x-api-key: not-a-real-key }` overriding the collection header; assert 403.
+6. **Search Conflicting Cuisine Filters** — body `{ "query": "stew", "cuisine": "mexican", "cuisines": ["mexican", "thai"] }`; assert 400 and a `tests` block asserting `res.body.error` equals `Use only one of cuisine, cuisines, excludeCuisines`. The body is valid for the gateway schema, so the Lambda returns this 400.
 
 The collection is also runnable headlessly with `npx @usebruno/cli run bruno --env Dev` — do not add it to the pipeline (Schemathesis and `smoke.ts` cover automation); it exists for manual use.
 

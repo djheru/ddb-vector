@@ -1,0 +1,79 @@
+meta {
+  name: Search With Filters
+  type: graphql
+  seq: 6
+}
+
+post {
+  url: {{graphqlUrl}}
+  body: graphql
+  auth: none
+}
+
+headers {
+  x-api-key: {{graphqlApiKey}}
+}
+
+body:graphql {
+  query SearchRecipes(
+    $query: String!
+    $cuisines: [String!]
+    $maxPrepTimeMinutes: Int
+    $maxCookTimeMinutes: Int
+    $minServings: Int
+    $topK: Int
+  ) {
+    searchRecipes(
+      query: $query
+      cuisines: $cuisines
+      maxPrepTimeMinutes: $maxPrepTimeMinutes
+      maxCookTimeMinutes: $maxCookTimeMinutes
+      minServings: $minServings
+      topK: $topK
+    ) {
+      query
+      cuisines
+      maxPrepTimeMinutes
+      maxCookTimeMinutes
+      minServings
+      results {
+        recipeId
+        name
+        cuisine
+        prepTimeMinutes
+        cookTimeMinutes
+        servings
+        similarity
+      }
+    }
+  }
+}
+
+body:graphql:vars {
+  {
+    "query": "hot and hearty poultry dish",
+    "cuisines": ["mexican", "thai"],
+    "maxPrepTimeMinutes": 30,
+    "maxCookTimeMinutes": 60,
+    "minServings": 2,
+    "topK": 5
+  }
+}
+
+assert {
+  res.status: eq 200
+  res.body.errors: isUndefined
+}
+
+tests {
+  test("every result satisfies every filter", function () {
+    const results = res.getBody().data.searchRecipes.results;
+    expect(results).to.be.an("array");
+    results.forEach(function (result) {
+      expect(["mexican", "thai"]).to.include(result.cuisine);
+      expect(result.prepTimeMinutes).to.be.at.most(30);
+      expect(result.cookTimeMinutes).to.be.at.most(60);
+      expect(result.servings).to.be.at.least(2);
+    });
+  });
+}

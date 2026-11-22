@@ -1,0 +1,29 @@
+meta {
+  name: Search Conflicting Cuisine Filters
+  type: http
+  seq: 7
+}
+
+post {
+  url: {{baseUrl}}/recipes/search
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "query": "stew",
+    "cuisine": "mexican",
+    "cuisines": ["mexican", "thai"]
+  }
+}
+
+assert {
+  res.status: eq 400
+}
+
+tests {
+  test("the error names the three cuisine fields", function () {
+    expect(res.getBody().error).to.equal("Use only one of cuisine, cuisines, excludeCuisines");
+  });
+}
