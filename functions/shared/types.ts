@@ -15,6 +15,8 @@ export const NAME_MAX_LENGTH = 200;
 export const CUISINE_MIN_LENGTH = 2;
 export const CUISINE_MAX_LENGTH = 100;
 export const CUISINE_PATTERN = /^[a-zA-Z][a-zA-Z\s-]+$/;
+export const CUISINE_FILTER_MIN_ITEMS = 1;
+export const CUISINE_FILTER_MAX_ITEMS = 10;
 export const DIETARY_TAG_MIN_LENGTH = 2;
 export const DIETARY_TAG_MAX_LENGTH = 50;
 export const DIETARY_MAX_ITEMS = 20;
@@ -52,6 +54,20 @@ export const CURSOR_MAX_LENGTH = 2048;
  * because SearchVectors has no native pagination token.
  */
 export const SEARCH_CANDIDATE_POOL_SIZE = 100;
+
+/**
+ * Optional search filters after validation. A key is present only when the
+ * caller supplied it. At most one of the three cuisine fields is present, and
+ * the two lists are deduplicated and sorted.
+ */
+export interface SearchFilters {
+  cuisine?: string;
+  cuisines?: string[];
+  excludeCuisines?: string[];
+  maxPrepTimeMinutes?: number;
+  maxCookTimeMinutes?: number;
+  minServings?: number;
+}
 
 /**
  * Static partition key value for the sparse list GSI: every recipe lands in
