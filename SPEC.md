@@ -13,7 +13,7 @@ Reference implementation (for domain model and endpoint shapes only — do not c
 DynamoDB vector search went **generally available on August 5, 2026**. It is newer than your training data. The following facts are verified against the current AWS documentation and working implementations. **Do not second-guess, rename, or "correct" these API names.** If TypeScript types for them are missing, the fix is to upgrade `@aws-sdk/client-dynamodb`, never to rename the call.
 
 1. **The feature is real and generally available** in all commercial AWS regions and GovCloud. It is a new index type on ordinary DynamoDB tables.
-2. **CloudFormation does not support vector indexes yet.** There is no `VectorIndexes` property on `AWS::DynamoDB::Table`. The index must be created out-of-band via the `UpdateTable` API. In this project that happens through a CDK custom resource (Section 6), not a post-deploy script.
+2. **This project creates the vector index out-of-band.** When the project was built, CloudFormation had no `VectorIndexes` property on `AWS::DynamoDB::Table`, so the index is created via the `UpdateTable` API through a CDK custom resource (Section 6), not a post-deploy script. CloudFormation has a native `VectorIndexes` property since September 2026 (`CfnTable.vectorIndexes` from `aws-cdk-lib` 2.272.0); the move to it is a planned follow-up (see Section 18).
 3. **SDK floor:** vector search support landed in the AWS SDKs via the service model update of **August 4, 2026**. For JavaScript, `@aws-sdk/client-dynamodb` `^3.1105.0` or later is known to include `SearchVectorsCommand` and the `VectorIndexUpdates` parameter on `UpdateTableCommand`. Pin at least that version. **Every Lambda bundle must include the SDK** — never externalize `@aws-sdk/*` to the runtime-provided SDK, because the runtime copy may predate the feature.
 4. **Vectors are stored using the existing List type**: an attribute whose value is `{ L: [{ N: "0.123" }, { N: "-0.456" }, ...] }`. No new data type.
 5. **Creating the index** uses `UpdateTableCommand` with this exact shape (verified working):
@@ -171,7 +171,7 @@ recipe-catalog-cdk/
   ```
 
 - `esbuild` must be a devDependency so `NodejsFunction` uses local bundling everywhere, including inside CodeBuild — Docker-fallback bundling would require privileged mode in the pipeline and must never be triggered.
-- Environment variables (only what each function needs): `TABLE_NAME`, `EMBEDDING_MODEL_ID` (default `amazon.titan-embed-text-v2:0`, a stack prop), `VECTOR_INDEX_NAME` (`RecipeEmbeddingIndex`), `SIMILARITY_THRESHOLD` (search only, default `"0.15"`; calibrated to Titan Text Embeddings V2, whose cross-vocabulary paraphrase matches measure only ~0.21-0.26 cosine similarity).
+- Environment variables (only what each function needs): `TABLE_NAME`, `EMBEDDING_MODEL_ID` (default `amazon.titan-embed-text-v2:0`, a stack prop), `VECTOR_INDEX_NAME` (`RecipeEmbeddingIndexV2`), `SIMILARITY_THRESHOLD` (search only, default `"0.15"`; calibrated to Titan Text Embeddings V2, whose cross-vocabulary paraphrase matches measure only ~0.21-0.26 cosine similarity).
 - `logGroup` per function with the stage-appropriate retention from the table in Section 5.
 
 ### 5.3 IAM — exact grants, nothing broader
@@ -215,7 +215,7 @@ This is the piece that replaces the reference project's post-deploy script, and 
 
 ### 6.3 Wiring
 
-`new VectorIndex(this, "RecipeEmbeddingIndex", { table, indexName: "RecipeEmbeddingIndex", vectorAttributeName: "embedding", dimensions: 1024, distanceFunction: "COSINE", inlineFilterAttributes: [{ name: "cuisine", type: "S" }], projectionType: "ALL" })`. The search function's event source (the API) does not need an explicit `dependsOn`, but add `node.addDependency` from the API deployment to the `VectorIndex` construct anyway so a fresh stack cannot serve traffic before the index exists.
+`new VectorIndex(this, "RecipeEmbeddingIndex", { table, indexName: "RecipeEmbeddingIndexV2", vectorAttributeName: "embedding", dimensions: 1024, distanceFunction: "COSINE", inlineFilterAttributes: [{ name: "cuisine", type: "S" }, { name: "prepTimeMinutes", type: "N" }, { name: "cookTimeMinutes", type: "N" }, { name: "servings", type: "N" }], projectionType: "ALL" })`. The search function's event source (the API) does not need an explicit `dependsOn`, but add `node.addDependency` from the API deployment to the `VectorIndex` construct anyway so a fresh stack cannot serve traffic before the index exists. The search function and the AppSync function each call `node.addDependency(vectorIndex)`, so an index rename switches them to the new index name only after the new index is `ACTIVE`.
 
 ## 7. HTTP interface
 
@@ -478,3 +478,14 @@ Rules:
 The cursor fingerprint covers the query and every normalized filter: a JSON array with one fixed position per field, then SHA-256, then the first 16 hex characters. A cursor used with a different filter returns 400 `cursor does not match this query`.
 
 A recipe saved without times stores 0 and passes every max-time filter. A recipe saved without servings stores 1.
+
+Index: the three Number filters need three more inline filter attributes, and index configuration is immutable. The index is therefore replaced. The new index is `RecipeEmbeddingIndexV2` with inline filter attributes `cuisine` (S), `prepTimeMinutes` (N), `cookTimeMinutes` (N), `servings` (N). The construct ID stays `"RecipeEmbeddingIndex"`, so CloudFormation updates the same custom resource. Order inside the one stack update:
+
+1. The custom resource creates `RecipeEmbeddingIndexV2` and waits until it is `ACTIVE` with no backfill.
+2. CloudFormation updates the search function and the AppSync function (new code, new index name). Both depend on the index resource, so this step cannot start earlier.
+3. CloudFormation updates the API Gateway deployment and the AppSync schema.
+4. In the cleanup phase, the custom resource deletes `RecipeEmbeddingIndex`.
+
+Rollback: `on-event.ts` treats "index already exists" as success. A rollback to the old name is a no-op, and CloudFormation then deletes the new index.
+
+Follow-up (not part of this change): move the index from the custom resource to the CloudFormation-native `VectorIndexes` property. It needs `aws-cdk-lib` 2.272.0 or later and its own design.

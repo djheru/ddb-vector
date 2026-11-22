@@ -10,10 +10,11 @@ with the defects from its technical review corrected.
 ## Two facts worth knowing up front
 
 DynamoDB vector indexes require **on-demand capacity mode** (`PAY_PER_REQUEST`);
-they are not supported on provisioned tables. CloudFormation has **no
-`VectorIndexes` support yet**, so this project creates the index out-of-band via
-`UpdateTable` through a CDK custom resource that also blocks the deployment
-until the index is `ACTIVE`.
+they are not supported on provisioned tables. This project creates the index
+**out-of-band** via `UpdateTable` through a CDK custom resource that also blocks
+the deployment until the index is `ACTIVE`. CloudFormation had no
+`VectorIndexes` support when the project was built. It has a native property
+since September 2026; the move to it is a planned follow-up.
 
 ## Prerequisites
 
@@ -210,6 +211,13 @@ inline filter attributes) is **immutable** after creation. Changing any of
 these in `VectorIndex` props without renaming fails the deployment with an
 explicit error. To force a replacement, change `indexName`: the new index is
 created first and CloudFormation then deletes the old one.
+
+The current index is `RecipeEmbeddingIndexV2`. It replaced
+`RecipeEmbeddingIndex` to add the `prepTimeMinutes`, `cookTimeMinutes`, and
+`servings` filter attributes. The search function and the AppSync function
+both depend on the index resource. During a replacement, CloudFormation
+therefore switches them to the new index name only after the new index is
+`ACTIVE`, and search stays available.
 
 ## Scale note (single-tenant by design)
 

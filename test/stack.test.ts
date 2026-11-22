@@ -41,6 +41,7 @@ interface PolicyStatementJson {
 }
 
 interface FunctionResource {
+  DependsOn?: string[];
   Properties?: {
     Runtime?: string;
     Architectures?: string[];
@@ -238,14 +239,42 @@ describe("vector index custom resource", () => {
     const resources = dev.template.findResources("Custom::DynamoDBVectorIndex");
     expect(Object.keys(resources)).toHaveLength(1);
     dev.template.hasResourceProperties("Custom::DynamoDBVectorIndex", {
-      IndexName: "RecipeEmbeddingIndex",
+      IndexName: "RecipeEmbeddingIndexV2",
       VectorAttributeName: "embedding",
       Dimensions: 1024,
       DistanceFunction: "COSINE",
-      InlineFilterAttributes: [{ name: "cuisine", type: "S" }],
+      InlineFilterAttributes: [
+        { name: "cuisine", type: "S" },
+        { name: "prepTimeMinutes", type: "N" },
+        { name: "cookTimeMinutes", type: "N" },
+        { name: "servings", type: "N" },
+      ],
       ProjectionType: "ALL",
       TableName: { Ref: Match.stringLikeRegexp("RecipesTable") },
     });
+  });
+
+  it("keeps its logical id, so a rename updates the same resource", () => {
+    const ids = Object.keys(dev.template.findResources("Custom::DynamoDBVectorIndex"));
+    expect(ids).toEqual(["RecipeEmbeddingIndex89F22076"]);
+  });
+
+  it("makes both search-capable functions wait for the vector index", () => {
+    const [customResourceId] = Object.keys(
+      dev.template.findResources("Custom::DynamoDBVectorIndex"),
+    );
+    const functions = dev.template.findResources("AWS::Lambda::Function") as Record<
+      string,
+      FunctionResource
+    >;
+    const searchCapable = Object.values(functions).filter(
+      (fn) => "VECTOR_INDEX_NAME" in (fn.Properties?.Environment?.Variables ?? {}),
+    );
+
+    expect(searchCapable).toHaveLength(2);
+    for (const fn of searchCapable) {
+      expect(fn.DependsOn).toContain(customResourceId);
+    }
   });
 });
 
@@ -376,7 +405,7 @@ describe("lambda runtime settings", () => {
       Architectures: ["arm64"],
       Environment: {
         Variables: Match.objectLike({
-          VECTOR_INDEX_NAME: "RecipeEmbeddingIndex",
+          VECTOR_INDEX_NAME: "RecipeEmbeddingIndexV2",
           SIMILARITY_THRESHOLD: "0.15",
         }),
       },

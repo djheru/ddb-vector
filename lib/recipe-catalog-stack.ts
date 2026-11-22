@@ -35,7 +35,7 @@ export interface RecipecatalogStackProps extends StackProps {
 
 export const DEFAULT_EMBEDDING_MODEL_ID = "amazon.titan-embed-text-v2:0";
 
-const VECTOR_INDEX_NAME = "RecipeEmbeddingIndex";
+const VECTOR_INDEX_NAME = "RecipeEmbeddingIndexV2";
 const VECTOR_ATTRIBUTE_NAME = "embedding";
 const LIST_INDEX_NAME = "RecipeListIndex";
 // Everything a list item needs except the embedding, which stays out of the
@@ -227,11 +227,22 @@ export class RecipecatalogStack extends Stack {
       vectorAttributeName: VECTOR_ATTRIBUTE_NAME,
       dimensions: EMBEDDING_DIMENSIONS,
       distanceFunction: "COSINE",
-      inlineFilterAttributes: [{ name: "cuisine", type: "S" }],
+      inlineFilterAttributes: [
+        { name: "cuisine", type: "S" },
+        { name: "prepTimeMinutes", type: "N" },
+        { name: "cookTimeMinutes", type: "N" },
+        { name: "servings", type: "N" },
+      ],
       projectionType: "ALL",
       logRetention,
       logRemovalPolicy: removalPolicy,
     });
+    // On an index rename, CloudFormation must switch VECTOR_INDEX_NAME only
+    // after the new index is ACTIVE. The name is a plain string, so the
+    // functions have no implicit dependency on the index resource. Without this
+    // explicit one, CloudFormation can update a function while the new index
+    // still backfills, and SearchVectors fails until the backfill ends.
+    searchRecipesFunction.node.addDependency(vectorIndex);
 
     const openApiPath = fileURLToPath(
       new URL("../openapi/openapi.yaml", import.meta.url),
@@ -301,6 +312,8 @@ export class RecipecatalogStack extends Stack {
       SIMILARITY_THRESHOLD: DEFAULT_SIMILARITY_THRESHOLD,
       LIST_INDEX_NAME,
     });
+    // Same reason as the search function: wait for the vector index.
+    appsyncFunction.node.addDependency(vectorIndex);
     grant(
       appsyncFunction,
       ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"],

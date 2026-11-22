@@ -31,8 +31,10 @@ export interface VectorIndexProps {
 const HANDLER_MEMORY_MB = 256;
 
 /**
- * Creates a DynamoDB vector index out-of-band via UpdateTable, because
- * CloudFormation has no VectorIndexes property on AWS::DynamoDB::Table yet.
+ * Creates a DynamoDB vector index out-of-band via UpdateTable.
+ * CloudFormation has a native VectorIndexes property on AWS::DynamoDB::Table
+ * since September 2026; the move to it is a planned follow-up
+ * (docs/superpowers/specs/2026-11-22-search-filters-design.md).
  *
  * The provider polls DescribeTable until the index reports IndexStatus ACTIVE
  * with no backfill, so a deployment does not report success until the index is
