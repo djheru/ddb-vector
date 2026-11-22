@@ -9,6 +9,16 @@
  */
 import { randomUUID } from "node:crypto";
 import type { RecipeInput } from "../functions/shared/types";
+import {
+  evaluateProbe,
+  FILTER_PROBES,
+  probeSearchRequest,
+  SMOKE_COOK_TIME_MINUTES,
+  SMOKE_CUISINE,
+  SMOKE_PREP_TIME_MINUTES,
+  SMOKE_SERVINGS,
+} from "./smoke-filter-probes";
+import type { SmokeSearchResult as SearchResult } from "./smoke-filter-probes";
 
 const requireEnv = (name: string): string => {
   const value = process.env[name];
@@ -58,19 +68,11 @@ const request = async (method: string, path: string, payload?: unknown): Promise
   return { status: response.status, body };
 };
 
-// The filter checks search at exactly these values, so the smoke recipe sits on
-// the boundary of every range filter.
-const SMOKE_CUISINE = "mexican";
-const SMOKE_PREP_TIME_MINUTES = 15;
-const SMOKE_COOK_TIME_MINUTES = 45;
-const SMOKE_SERVINGS = 4;
-const OTHER_CUISINE = "thai";
-const PARAPHRASE_QUERY = "hot and hearty poultry dish";
-// The largest page (topK maximum), so a matching recipe is not cut off by paging.
-const FILTER_CHECK_PAGE_SIZE = 25;
 const CUISINE_CONFLICT_MESSAGE = "Use only one of cuisine, cuisines, excludeCuisines";
 
 // Distinctive on purpose; the search step paraphrases it with no shared keywords.
+// The cuisine, times, and servings come from smoke-filter-probes.ts, whose
+// probes search at exactly these values and one step past them.
 const smokeRecipe: RecipeInput = {
   name: "Smoky Chipotle Chicken Stew",
   cuisine: SMOKE_CUISINE,
@@ -87,54 +89,13 @@ const smokeRecipe: RecipeInput = {
   steps: ["Brown the chicken in batches", "Simmer with chipotle and tomatoes for 45 minutes"],
 };
 
-interface SearchResult {
-  recipeId: string;
-  cuisine?: string;
-  prepTimeMinutes?: number;
-  cookTimeMinutes?: number;
-  servings?: number;
-  similarity: number;
-}
-
-// Filters at the smoke recipe's exact values: the recipe must stay in the
-// results. The REST body and the GraphQL variables use the same field names.
-const exactValueFilters = {
-  query: PARAPHRASE_QUERY,
-  cuisines: [SMOKE_CUISINE, OTHER_CUISINE],
-  maxPrepTimeMinutes: SMOKE_PREP_TIME_MINUTES,
-  maxCookTimeMinutes: SMOKE_COOK_TIME_MINUTES,
-  minServings: SMOKE_SERVINGS,
-  topK: FILTER_CHECK_PAGE_SIZE,
-};
-
-// One minute below the recipe's prep time: the recipe must leave the results.
-const belowPrepTimeFilters = {
-  ...exactValueFilters,
-  maxPrepTimeMinutes: SMOKE_PREP_TIME_MINUTES - 1,
-};
-
-const excludeSmokeCuisineFilters = {
-  query: PARAPHRASE_QUERY,
-  excludeCuisines: [SMOKE_CUISINE],
-  topK: FILTER_CHECK_PAGE_SIZE,
-};
-
+// Two cuisine fields in one request: valid for the gateway schema, rejected by
+// the handler.
 const conflictingCuisineFilters = {
   query: "stew",
   cuisine: SMOKE_CUISINE,
   cuisines: [SMOKE_CUISINE],
 };
-
-// A result with a missing number fails: a range filter never matches an item
-// that lacks the attribute, so such a result means the filter did not apply.
-const satisfiesExactValueFilters = (result: SearchResult): boolean =>
-  (result.cuisine === SMOKE_CUISINE || result.cuisine === OTHER_CUISINE) &&
-  typeof result.prepTimeMinutes === "number" &&
-  result.prepTimeMinutes <= SMOKE_PREP_TIME_MINUTES &&
-  typeof result.cookTimeMinutes === "number" &&
-  result.cookTimeMinutes <= SMOKE_COOK_TIME_MINUTES &&
-  typeof result.servings === "number" &&
-  result.servings >= SMOKE_SERVINGS;
 
 interface GraphqlError {
   errorType?: string;
@@ -276,43 +237,28 @@ const graphqlChecks = async (): Promise<void> => {
     // 4a. Time, servings, and cuisine-list filters. These run after step 3
     //     found the recipe: the index is eventually consistent, so an
     //     "absent" check that ran first would pass for the wrong reason.
-    const searchWithFilters = async (
-      variables: Record<string, unknown>,
-    ): Promise<{ result: GraphqlResult; results: SearchResult[] }> => {
-      const result = await graphql(SEARCH_WITH_FILTERS_QUERY, variables);
-      const output = result.data.searchRecipes as { results?: SearchResult[] } | null | undefined;
-      return { result, results: output?.results ?? [] };
-    };
-
-    const exact = await searchWithFilters(exactValueFilters);
-    check(exact.result.errors.length === 0, "graphql filtered search returns no errors");
-    check(
-      exact.results.some((result) => result.recipeId === recipeId),
-      "graphql filters at the recipe's exact values keep it",
+    //     The probes are independent read-only searches, so they run together.
+    const smokeRecipeId = recipeId;
+    const probeRuns = await Promise.all(
+      FILTER_PROBES.map(async (probe) => ({
+        probe,
+        response: await graphql(SEARCH_WITH_FILTERS_QUERY, probeSearchRequest(probe)),
+      })),
     );
-    check(
-      exact.results.every(satisfiesExactValueFilters),
-      "graphql every result satisfies all four filters",
-    );
+    for (const { probe, response } of probeRuns) {
+      // Without this check, a failed query (data: null) gives an empty result
+      // list, and every "removes" probe would pass for the wrong reason.
+      check(response.errors.length === 0, `graphql ${probe.name}: search returns no errors`);
+      const output = response.data.searchRecipes as { results?: SearchResult[] } | null | undefined;
+      for (const { label, ok } of evaluateProbe(probe, output?.results ?? [], smokeRecipeId)) {
+        check(ok, `graphql ${label}`);
+      }
+    }
 
-    const below = await searchWithFilters(belowPrepTimeFilters);
-    check(below.result.errors.length === 0, "graphql search below the prep time returns no errors");
+    const conflict = await graphql(SEARCH_WITH_FILTERS_QUERY, conflictingCuisineFilters);
     check(
-      below.results.every((result) => result.recipeId !== recipeId),
-      "graphql a max prep time below the recipe's removes it",
-    );
-
-    const excluded = await searchWithFilters(excludeSmokeCuisineFilters);
-    check(excluded.result.errors.length === 0, "graphql excludeCuisines search returns no errors");
-    check(
-      excluded.results.every((result) => result.cuisine !== SMOKE_CUISINE),
-      "graphql excludeCuisines returns no mexican recipe",
-    );
-
-    const conflict = await searchWithFilters(conflictingCuisineFilters);
-    check(
-      conflict.result.errors[0]?.errorType === "ValidationError",
-      `graphql conflicting cuisine filters yield errorType ValidationError (got ${conflict.result.errors[0]?.errorType ?? "none"})`,
+      conflict.errors[0]?.errorType === "ValidationError",
+      `graphql conflicting cuisine filters yield errorType ValidationError (got ${conflict.errors[0]?.errorType ?? "none"})`,
     );
 
     // 5. List returns a page.
@@ -448,33 +394,26 @@ const main = async (): Promise<void> => {
     //     "absent" check that ran first would pass for the wrong reason.
     //     This is also the only proof that DynamoDB accepts the expressions;
     //     the unit tests pin only the strings that the handler sends.
-    const exact = await request("POST", "/recipes/search", exactValueFilters);
-    check(exact.status === 200, `search with all filters returns 200 (got ${exact.status})`);
-    const exactResults = (exact.body.results ?? []) as SearchResult[];
-    check(
-      exactResults.some((result) => result.recipeId === recipeId),
-      "filters at the recipe's exact values keep it",
+    //     The probes are independent read-only searches, so they run together.
+    const smokeRecipeId = recipeId;
+    const probeRuns = await Promise.all(
+      FILTER_PROBES.map(async (probe) => ({
+        probe,
+        response: await request("POST", "/recipes/search", probeSearchRequest(probe)),
+      })),
     );
-    check(
-      exactResults.every(satisfiesExactValueFilters),
-      "every result satisfies all four filters",
-    );
-
-    const below = await request("POST", "/recipes/search", belowPrepTimeFilters);
-    check(below.status === 200, `search below the prep time returns 200 (got ${below.status})`);
-    const belowResults = (below.body.results ?? []) as SearchResult[];
-    check(
-      belowResults.every((result) => result.recipeId !== recipeId),
-      "a max prep time below the recipe's removes it",
-    );
-
-    const excluded = await request("POST", "/recipes/search", excludeSmokeCuisineFilters);
-    check(excluded.status === 200, `excludeCuisines search returns 200 (got ${excluded.status})`);
-    const excludedResults = (excluded.body.results ?? []) as SearchResult[];
-    check(
-      excludedResults.every((result) => result.cuisine !== SMOKE_CUISINE),
-      "excludeCuisines returns no mexican recipe",
-    );
+    for (const { probe, response } of probeRuns) {
+      // Without this check, a failed request (no results field) gives an empty
+      // result list, and every "removes" probe would pass for the wrong reason.
+      check(
+        response.status === 200,
+        `${probe.name}: search returns 200 (got ${response.status})`,
+      );
+      const probeResults = (response.body.results ?? []) as SearchResult[];
+      for (const { label, ok } of evaluateProbe(probe, probeResults, smokeRecipeId)) {
+        check(ok, label);
+      }
+    }
 
     const conflict = await request("POST", "/recipes/search", conflictingCuisineFilters);
     check(
