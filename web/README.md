@@ -66,10 +66,14 @@ A search lives in the address, so a link reproduces it:
 - The search `similarity` is a compressed score. The page shows a result relative to the best result (`src/lib/match.ts`) and never prints the number.
 - `src/lib/image.ts` scales a photo down to 1600 px in the browser, asks `POST /uploads` for a presigned form, and sends the form fields before the file.
 - `src/lib/photoCredits.ts` lists the stock photos. A unit test fails when it does not match `public/images/CREDITS.md`.
+- A page reads its search state from the address only (`useUrlState` in `src/pages/RecipesPage.tsx`). Do not keep a copy of that state in component state: after the back button, the copy and the address can disagree.
+- The router does not use React transitions (`ROUTER_USES_TRANSITIONS` in `src/routing.ts`). With a transition, the address that React shows is a moment behind the real address, and a fast second click builds on the old address. `main.tsx` and `src/test/utils.tsx` both use this value. A route that suspends (a lazy route) needs a new design first.
 
 ## Tests
 
 - Unit tests are next to the code: `*.test.ts` and `*.test.tsx`. `src/test/utils.tsx` renders a component with a fake API and a fake auth client.
 - Playwright specs are in `e2e/`. They run against the dev server with `VITE_AUTH_MODE=mock`. `e2e/support/mockApi.ts` answers every API call in the browser, so a spec needs no AWS resource and sends nothing to the network.
 - `e2e/mobile.spec.ts` runs on a Pixel 7 viewport. The other specs run on desktop Chromium.
+- `slowDevice` (`e2e/support/test.ts`) slows the page's CPU. Use it for a spec that guards against a race: the build machine is slower than a workstation, and a race that hides on a workstation fails there.
+- The pipeline runs the specs in the Playwright container image. To run them the same way on a workstation, copy `web/` without `node_modules` into a container of `mcr.microsoft.com/playwright:v<version>-noble` (the `@playwright/test` version in `package-lock.json`), then run `npm ci` and `CI=true npm run test:e2e` there.
 - The specs do not test the real Cognito pool or the real API. `npm run smoke` in the repository root does that.

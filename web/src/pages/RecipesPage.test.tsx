@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { Link } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { describe, expect, it } from "vitest";
 import { createApiError } from "../api/errors";
 import type { Recipe, SearchResponse } from "../api/types";
@@ -28,6 +28,16 @@ const searchOf = (overrides: Partial<SearchResponse> = {}): SearchResponse => ({
   ],
   ...overrides,
 });
+
+/** The browser's back button, for a router that keeps its history in memory. */
+const BackButton = () => {
+  const navigate = useNavigate();
+  return (
+    <button type="button" onClick={() => navigate(-1)}>
+      Browser back
+    </button>
+  );
+};
 
 const apiWith = (): FakeApi => {
   const api = createFakeApi();
@@ -233,13 +243,13 @@ describe("a search", () => {
     expect(currentLocation()).toBe("/recipes?q=soup&cuisines=thai&maxCook=30");
   });
 
-  it("keeps both changes when a second filter changes before the address shows the first", async () => {
+  it("keeps every change when the filters change with no time between them", async () => {
     const api = apiWith();
     renderWithApp(<RecipesPage />, { api, route: "/recipes?q=soup" });
     await screen.findByRole("heading", { name: "Vegetable Miso Ramen" });
 
-    // The router shows a new address in a transition. Two clicks in one task
-    // arrive before that render, as two fast clicks do on a slow device.
+    // Three changes in one task, as fast taps arrive on a slow device. Each one
+    // must build on the one before. This fails if the router uses transitions.
     act(() => {
       fireEvent.click(screen.getByRole("checkbox", { name: "Italian" }));
       fireEvent.click(screen.getByRole("checkbox", { name: "Greek" }));
@@ -281,6 +291,30 @@ describe("a search", () => {
     await waitFor(() =>
       expect(api.searchRecipes).toHaveBeenLastCalledWith({ query: "noodles", topK: 10, maxCookTimeMinutes: 30 }),
     );
+  });
+
+  it("shows the search of the address when the back button comes before the next render", async () => {
+    const api = apiWith();
+    renderWithApp(
+      <>
+        <BackButton />
+        <RecipesPage />
+      </>,
+      { api, route: "/recipes?q=stew" },
+    );
+    await screen.findByRole("heading", { name: "Closest to “stew”" });
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "salad" } });
+
+    // One task: the back button arrives before React shows the new address, as
+    // it does on a slow device.
+    act(() => {
+      fireEvent.submit(screen.getByRole("search"));
+      fireEvent.click(screen.getByRole("button", { name: "Browser back" }));
+    });
+
+    await waitFor(() => expect(currentLocation()).toBe("/recipes?q=stew"));
+    expect(screen.getByRole("heading", { name: "Closest to “stew”" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Closest to “salad”" })).not.toBeInTheDocument();
   });
 
   it("shows each active filter as a chip that removes it", async () => {

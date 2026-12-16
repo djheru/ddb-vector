@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import { installMockApi } from "./support/mockApi";
-import { expect, test } from "./support/test";
+import { expect, slowDevice, test } from "./support/test";
 
 const AFTER_RETRIES_MS = 20_000;
 
@@ -157,6 +157,43 @@ test.describe("search on the recipes page", () => {
 
     await expect(page.getByRole("heading", { name: "Closest to “stew”" })).toBeVisible();
     await expect(box).toHaveValue("stew");
+  });
+
+  test("goes back to the earlier search on a slow device", async ({ page, api: _api }) => {
+    await page.goto("/recipes?q=stew");
+    await expect(page.getByRole("heading", { name: "Closest to “stew”" })).toBeVisible();
+    await slowDevice(page);
+    const box = page.getByRole("searchbox", { name: "Describe what you want to cook" });
+    await box.fill("salad");
+    await box.press("Enter");
+    await expect(page.getByRole("heading", { name: "Closest to “salad”" })).toBeVisible();
+
+    await page.goBack();
+
+    await expect(page).toHaveURL("/recipes?q=stew");
+    await expect(page.getByRole("heading", { name: "Closest to “stew”" })).toBeVisible();
+    await expect(box).toHaveValue("stew");
+  });
+
+  test("keeps both filters when two changes arrive in one task", async ({ page, api }) => {
+    await page.goto("/recipes?q=chicken&not=thai");
+    await expect(resultNames(page).first()).toBeVisible();
+    const boxes = await Promise.all(
+      ["Italian", "Greek"].map((name) => filters(page).getByRole("checkbox", { name }).elementHandle()),
+    );
+
+    // No time passes between the two clicks, as when a busy page gets its
+    // waiting taps back to back. The second change must build on the first.
+    await page.evaluate((handles) => {
+      for (const handle of handles) (handle as HTMLElement).click();
+    }, boxes);
+
+    await expect(page).toHaveURL("/recipes?q=chicken&not=greek%2Citalian%2Cthai");
+    await expect.poll(() => api.lastRequest("POST", "/recipes/search")?.body).toEqual({
+      query: "chicken",
+      topK: 10,
+      excludeCuisines: ["greek", "italian", "thai"],
+    });
   });
 
   test("returns to the A to Z list", async ({ page, api: _api }) => {

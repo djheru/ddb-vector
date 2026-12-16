@@ -72,6 +72,7 @@ This API went generally available August 5, 2026 and postdates your training dat
 - `web/src/api/schema.d.ts` is generated from `openapi/openapi.yaml` (`npm --prefix web run gen:api`). A contract change regenerates it in the same commit.
 - Sign-in code goes through the `AuthClient` interface (`web/src/auth/types.ts`). `VITE_AUTH_MODE=mock` is for tests and design work; a production build ignores it.
 - The site sends a Content-Security-Policy (`lib/web-hosting-stack.ts`). A new connection target of the browser (another API, another image host, a font host) needs an entry there, or the browser blocks it.
+- A page reads its search state from the address only (`useUrlState` in `web/src/pages/RecipesPage.tsx`), and the router does not use React transitions (`ROUTER_USES_TRANSITIONS` in `web/src/routing.ts`; `main.tsx` and the test render helper both use it). Do not keep a copy of address state in component state, and do not turn the transitions on: a fast second click then builds on a stale address, and the back button can leave the page on the wrong search.
 - The stock photos in `web/public/images` have their sources and licences in `CREDITS.md` in that folder. A new stock photo needs a row there and in `web/src/lib/photoCredits.ts`.
 
 ## GraphQL API (AppSync lambdalith)

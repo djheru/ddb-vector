@@ -1,5 +1,5 @@
 import { Search, SlidersHorizontal, X } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import { useSearchParams } from "react-router";
 import { describeError } from "../api/errors";
@@ -58,30 +58,20 @@ const writeUrlState = ({ search, pageSize }: UrlState): URLSearchParams => {
 /**
  * The page's state, kept in the address so a search can be shared.
  *
- * The router shows a new address a moment after the click, in a transition. A
- * second filter change in that moment would build on the old address and undo
- * the first one. So the latest choice is held in component state, which React
- * updates before the next click, and the address follows it. When the address
- * changes from outside (a link, the back button), the address wins.
+ * The address is the only source of this state. Do not keep a copy in
+ * component state: a copy and the address can disagree after the back button.
+ * A change shows at once because the router does not use transitions
+ * (`ROUTER_USES_TRANSITIONS`), so the next click builds on this one.
  */
 const useUrlState = (): [UrlState, (next: UrlState, replace: boolean) => void] => {
   const [params, setParams] = useSearchParams();
-  const address = params.toString();
-  const [held, setHeld] = useState(() => ({ address, value: readUrlState(params) }));
-
-  let current = held;
-  if (held.address !== address) {
-    current = { address, value: readUrlState(params) };
-    setHeld(current);
-  }
+  const value = useMemo(() => readUrlState(params), [params]);
 
   const apply = (next: UrlState, replace: boolean): void => {
-    // `address` stays the last address that was seen, until the new one shows.
-    setHeld((previous) => ({ ...previous, value: next }));
     setParams(writeUrlState(next), { replace });
   };
 
-  return [current.value, apply];
+  return [value, apply];
 };
 
 interface LetterGroup {

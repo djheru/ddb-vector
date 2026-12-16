@@ -15,6 +15,7 @@ import { createAmplifyAuthClient } from "./auth/amplifyAuthClient";
 import { createMockAuthClient } from "./auth/mockAuthClient";
 import { ToastProvider } from "./components/Toast";
 import { parseConfig } from "./config";
+import { ROUTER_USES_TRANSITIONS } from "./routing";
 
 const container = document.getElementById("root");
 if (!container) throw new Error("index.html has no #root element");
@@ -55,7 +56,7 @@ if (!result.ok) {
   root.render(
     <StrictMode>
       <QueryClientProvider client={createQueryClient()}>
-        <BrowserRouter>
+        <BrowserRouter useTransitions={ROUTER_USES_TRANSITIONS}>
           <AuthProvider client={authClient}>
             <ApiProvider client={apiClient}>
               <ToastProvider>

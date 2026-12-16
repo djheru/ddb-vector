@@ -34,3 +34,15 @@ export const signInAs = async (
     [MOCK_SESSION_KEY, JSON.stringify(user)] as const,
   );
 };
+
+const SLOW_DEVICE_CPU_RATE = 6;
+
+/**
+ * Slows the page's CPU, as a low-end phone or a busy build machine does. A race
+ * between two updates shows on a slow device and hides on a fast one. Call it
+ * after the first `page.goto`. Chromium only.
+ */
+export const slowDevice = async (page: Page): Promise<void> => {
+  const session = await page.context().newCDPSession(page);
+  await session.send("Emulation.setCPUThrottlingRate", { rate: SLOW_DEVICE_CPU_RATE });
+};

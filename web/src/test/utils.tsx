@@ -11,6 +11,7 @@ import type { Comment, Recipe, SearchResult } from "../api/types";
 import { AuthProvider } from "../auth/AuthProvider";
 import type { AuthClient, AuthUser } from "../auth/types";
 import { ToastProvider } from "../components/Toast";
+import { ROUTER_USES_TRANSITIONS } from "../routing";
 
 export const ADA: AuthUser = { userId: "user-ada", name: "Ada Okafor", email: "ada@example.com" };
 export const BEN: AuthUser = { userId: "user-ben", name: "Ben Ruiz", email: "ben@example.com" };
@@ -135,7 +136,7 @@ export const renderWithApp = (ui: ReactElement, options: AppRenderOptions = {}):
   });
   const view = render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[options.route ?? "/"]}>
+      <MemoryRouter initialEntries={[options.route ?? "/"]} useTransitions={ROUTER_USES_TRANSITIONS}>
         <AuthProvider client={auth}>
           <ApiProvider client={api}>
             <ToastProvider>
