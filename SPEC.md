@@ -228,7 +228,7 @@ This is the piece that replaces the reference project's post-deploy script, and 
 
 ### 7.2 Contract changes relative to the reference spec
 
-1. `SearchInput`: `query` gets `maxLength: 1000` (keep `minLength: 1`); add optional `cuisine` (same pattern and bounds as the recipe field) and optional `topK` (integer, 1–25).
+1. `SearchInput`: `query` gets `maxLength: 1000` (keep `minLength: 1`); add optional `cuisine` (same pattern and bounds as the recipe field) and optional `topK` (integer, 1–25). Section 18 adds five more optional filter fields: `cuisines`, `excludeCuisines`, `maxPrepTimeMinutes`, `maxCookTimeMinutes`, and `minServings`.
 2. `SearchResult`: replace `score` with two fields — `similarity` (number, −1..1, higher is better) and `distance` (number, ≥0, raw engine score). Mark both plus `recipeId` and `name` as `required` and set `additionalProperties: false` so the contract tests can actually catch drift.
 3. Add `additionalProperties: false` to `RecipeInput`, `Ingredient`, and `SearchInput`.
 4. Security: `components.securitySchemes.ApiKeyAuth: { type: apiKey, in: header, name: x-api-key }` and `security: [{ ApiKeyAuth: [] }]` on every operation.
@@ -276,7 +276,7 @@ As the reference: conditional `DeleteItem` on `attribute_exists(recipeId)`, `Con
 ## 9. Seed and smoke scripts
 
 - `scripts/seed.ts`: posts ~12 recipes spanning at least four cuisines and varied dietary tags through the deployed API (reads `API_URL` and `API_KEY` from env). Idempotence is not required; it is a demo seeder.
-- `scripts/smoke.ts`: (1) create a distinctive recipe, (2) get it and assert the embedding is absent, (3) search with a paraphrase of it (no shared keywords) and assert it appears with `similarity` above threshold and that results are sorted by `similarity` descending, (4) search with the `cuisine` filter and assert only that cuisine returns, (5) update it and assert 200, (6) update a random id and assert 404, (7) delete it. Exit non-zero on any failure.
+- `scripts/smoke.ts`: (1) create a distinctive recipe, (2) get it and assert the embedding is absent, (3) search with a paraphrase of it (no shared keywords) and assert it appears with `similarity` above threshold and that results are sorted by `similarity` descending, (4) search with the `cuisine` filter and assert only that cuisine returns, then run the filter probes from `scripts/smoke-filter-probes.ts` and the conflicting-cuisine-filter check (Section 18), (5) update it and assert 200, (6) update a random id and assert 404, (7) delete it. Exit non-zero on any failure.
 
 ## 10. Bruno collection (manual testing)
 
@@ -371,7 +371,7 @@ The collection is also runnable headlessly with `npx @usebruno/cli run bruno --e
 
 ## 11. Tests
 
-- **Unit (vitest + `aws-sdk-client-mock`):** score conversion math (distance 0.15 → similarity 0.85), threshold filtering, topK clamping, `ConditionalCheckFailedException` → 404 in update and delete, 500 bodies never contain internal messages, `buildEmbeddingText` output has no prep/cook sentence, search sends `SearchConditionExpression` only when cuisine present.
+- **Unit (vitest + `aws-sdk-client-mock`):** score conversion math (distance 0.15 → similarity 0.85), threshold filtering, topK clamping, `ConditionalCheckFailedException` → 404 in update and delete, 500 bodies never contain internal messages, `buildEmbeddingText` output has no prep/cook sentence, search sends `SearchConditionExpression` only when the request has a filter (Section 18 lists the filters).
 - **CDK assertions (`aws-cdk-lib/assertions`):** table is `PAY_PER_REQUEST`; the search function's policy contains `dynamodb:SearchVectors` and does **not** contain `dynamodb:*` or any `dynamodb:Put*`/`Delete*`; every function's policy is limited to its table ARN; log retention is set on all log groups; the custom resource exists and its properties carry dimensions/distance/index name. Run these against a synthesized `AppStage`, not the pipeline stack.
 - Do not attempt to unit test the live vector index; that is what `smoke.ts` is for.
 
@@ -485,7 +485,7 @@ Index: the three Number filters need three more inline filter attributes, and in
 
 1. The custom resource creates `RecipeEmbeddingIndexV2` and waits until it is `ACTIVE` with no backfill.
 2. CloudFormation updates the search function and the AppSync function (new code, new index name). Both depend on the index resource, so this step cannot start earlier.
-3. CloudFormation updates the API Gateway deployment and the AppSync schema.
+3. CloudFormation updates the API Gateway deployment and the AppSync schema. The REST API definition references the function ARNs, and the GraphQL API has an explicit dependency on the AppSync function, so this step follows step 2.
 4. In the cleanup phase, the custom resource deletes `RecipeEmbeddingIndex`.
 
 Rollback: `on-event.ts` treats "index already exists" as success. A rollback to the old name is a no-op, and CloudFormation then deletes the new index.

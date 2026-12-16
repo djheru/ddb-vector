@@ -448,6 +448,29 @@ describe("GraphQL API (AppSync lambdalith)", () => {
     dev.template.resourceCountIs("AWS::AppSync::ApiKey", 1);
   });
 
+  it("updates the GraphQL schema only after the lambdalith", () => {
+    const functions = dev.template.findResources("AWS::Lambda::Function") as Record<
+      string,
+      FunctionResource
+    >;
+    const lambdalithIds = Object.entries(functions)
+      .filter(([, fn]) => {
+        const variables = fn.Properties?.Environment?.Variables ?? {};
+        return "VECTOR_INDEX_NAME" in variables && "LIST_INDEX_NAME" in variables;
+      })
+      .map(([logicalId]) => logicalId);
+    const schemas = Object.values(
+      dev.template.findResources("AWS::AppSync::GraphQLSchema") as Record<
+        string,
+        { DependsOn?: string[] }
+      >,
+    );
+
+    expect(lambdalithIds).toHaveLength(1);
+    expect(schemas).toHaveLength(1);
+    expect(schemas[0]?.DependsOn).toContain(lambdalithIds[0]);
+  });
+
   it("routes all six fields through APPSYNC_JS resolvers on one data source", () => {
     dev.template.resourceCountIs("AWS::AppSync::DataSource", 1);
     const resolvers = dev.template.findResources("AWS::AppSync::Resolver") as Record<

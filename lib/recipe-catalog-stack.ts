@@ -346,6 +346,10 @@ export class RecipecatalogStack extends Stack {
     });
     // Same rule as the REST deployment: no traffic before the index exists.
     graphqlApi.node.addDependency(vectorIndex);
+    // The schema references the API, not the function, so CloudFormation could
+    // publish a new schema while the lambdalith still runs the old code. This
+    // dependency makes the schema update wait for the function update.
+    graphqlApi.node.addDependency(appsyncFunction);
 
     const lambdalithSource = graphqlApi.addLambdaDataSource(
       "LambdalithDataSource",

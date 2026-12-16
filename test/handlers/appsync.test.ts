@@ -217,6 +217,18 @@ describe("appsync lambdalith handler", () => {
     expect(error.message).toBe("Use only one of cuisine, cuisines, excludeCuisines");
   });
 
+  it("rejects an empty cuisines list instead of treating it as absent", async () => {
+    const error = errorOf(
+      await invoke("Query", "searchRecipes", { query: "stew", cuisines: [] }),
+    );
+
+    expect(error).toEqual({
+      type: "ValidationError",
+      message: "cuisines must be an array of 1-10 cuisines",
+    });
+    expect(ddbMock.commandCalls(SearchVectorsCommand)).toHaveLength(0);
+  });
+
   it("resolves Query.listRecipes with a numeric GraphQL pageSize", async () => {
     ddbMock.on(QueryCommand).resolves({
       Items: [storedItem(TEST_UUID, "Spicy Chicken Stew", "mexican")],
