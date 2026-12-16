@@ -43,6 +43,35 @@ export interface SearchResultShape {
   distance: number;
 }
 
+/** Result fields that come from the stored item, not from the search `Score`. */
+type StoredResultAttribute = Exclude<keyof SearchResultShape, "similarity" | "distance">;
+
+// `satisfies` makes the compiler reject a missing key and an extra key, so the
+// projection always matches `SearchResultShape`. A missing attribute would
+// not fail at run time: DynamoDB omits it and the response field is undefined.
+const PROJECTED_ATTRIBUTES = Object.keys({
+  recipeId: true,
+  name: true,
+  cuisine: true,
+  description: true,
+  dietary: true,
+  prepTimeMinutes: true,
+  cookTimeMinutes: true,
+  servings: true,
+} satisfies Record<StoredResultAttribute, true>);
+
+/**
+ * Returns only the attributes that a search result uses. Each name has a `#`
+ * alias because `name` is a DynamoDB reserved word. The projection makes the
+ * response smaller. It does not change `VectorSearchRequestBytes`.
+ */
+const SEARCH_PROJECTION = {
+  ProjectionExpression: PROJECTED_ATTRIBUTES.map((attribute) => `#${attribute}`).join(", "),
+  ExpressionAttributeNames: Object.fromEntries(
+    PROJECTED_ATTRIBUTES.map((attribute) => [`#${attribute}`, attribute]),
+  ),
+};
+
 /** The response returns each filter that the caller supplied, lists normalized. */
 export interface SearchRecipesOutput extends SearchFilters {
   query: string;
@@ -107,6 +136,9 @@ export const searchRecipes = async (
       IndexName: requireEnv("VECTOR_INDEX_NAME"),
       SearchVector: queryVector.map((component) => ({ N: String(component) })),
       TopK: SEARCH_CANDIDATE_POOL_SIZE,
+      ...SEARCH_PROJECTION,
+      // DynamoDB bills a search by these bytes. The completion log records them.
+      ReturnConsumedCapacity: "TOTAL",
       // Undefined when the request has no filter: the command then carries no
       // SearchConditionExpression at all.
       ...buildSearchCondition(filters),
@@ -150,6 +182,7 @@ export const searchRecipes = async (
     offset,
     poolSize: pool.length,
     resultCount: results.length,
+    vectorSearchRequestBytes: response.ConsumedCapacity?.VectorSearchRequestBytes,
   });
   return success({
     query,

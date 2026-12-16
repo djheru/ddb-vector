@@ -53,7 +53,7 @@ DynamoDB vector search went **generally available on August 5, 2026**. It is new
    }
    ```
 
-   The response contains `SearchResults`, each with `Item` (marshalled attributes) and `Score`. Inline filters in `SearchConditionExpression` accept `=`, `<>`, `IN`, `AND`, `OR`, `NOT`, parentheses, `attribute_exists`, and `attribute_not_exists`. Range operators (`<`, `<=`, `>`, `>=`, `BETWEEN`) work on Number attributes only. `contains`, `begins_with`, `size`, and nested paths are rejected. `=`, range operators, and `IN` never match an item that lacks the attribute; `<>` and `NOT` do match it (changed 2026-11-20; see Section 18).
+   The response contains `SearchResults`, each with `Item` (marshalled attributes) and `Score`. Inline filters in `SearchConditionExpression` accept `=`, `<>`, `IN`, `AND`, `OR`, `NOT`, parentheses, `attribute_exists`, and `attribute_not_exists`. Range operators (`<`, `<=`, `>`, `>=`, `BETWEEN`) work on Number attributes only. `contains`, `begins_with`, `size`, and nested paths are rejected. `=`, range operators, and `IN` never match an item that lacks the attribute; `<>` and `NOT` do match it (changed 2026-11-20; see Section 18). The request also accepts `ProjectionExpression` with `ExpressionAttributeNames`, and `ReturnConsumedCapacity` (see Section 19).
 
 9. **Score semantics — critical:** for the `COSINE` distance function, `Score` is a **distance**: lower is better, `0` means identical vectors. It is not a similarity. (Only the dot-product distance function has higher-is-better scores.) All response shaping in Section 8 depends on getting this right.
 10. **`SearchVectors` does not return the vector attribute by default**, even with `Projection: ALL`. No code is needed to strip embeddings from search results. (The plain `GetItem` path still returns it, so the get handler must strip it.)
@@ -268,7 +268,7 @@ As the reference: conditional `DeleteItem` on `attribute_exists(recipeId)`, `Con
 
 1. Validate `query` (string, 1–1000 chars). Clamp `topK` to 1–25, default 5. Validate the optional filters (`cuisine`, `cuisines`, `excludeCuisines`, `maxPrepTimeMinutes`, `maxCookTimeMinutes`, `minServings`) through `functions/search-recipes/filters.ts`; an invalid filter returns 400 (see Section 18).
 2. Embed the query with the shared module (identical model + dimensions as write time — this invariant is what makes the search meaningful).
-3. `SearchVectorsCommand` per ground truth 8; include `SearchConditionExpression`/`ExpressionAttributeValues` only when at least one filter was provided. `filters.ts` builds the expression; the conditions are joined with `AND`.
+3. `SearchVectorsCommand` per ground truth 8; include `SearchConditionExpression`/`ExpressionAttributeValues` only when at least one filter was provided. `filters.ts` builds the expression; the conditions are joined with `AND`. Always send the projection and `ReturnConsumedCapacity: "TOTAL"` (Section 19).
 4. For each result: `distance = Score`, `similarity = 1 − Score` (round to 4 decimal places). Drop results with `similarity < SIMILARITY_THRESHOLD`. Map item attributes to the response shape (recipeId, name, cuisine, description, dietary, prepTimeMinutes, cookTimeMinutes, servings, similarity, distance).
 5. Return 200 `{ query, <each supplied filter>, results, nextCursor? }`. An empty `results` array is a valid, expected outcome.
 6. Map Bedrock input-validation errors to 400; everything else unexpected to the sanitized 500.
@@ -371,7 +371,7 @@ The collection is also runnable headlessly with `npx @usebruno/cli run bruno --e
 
 ## 11. Tests
 
-- **Unit (vitest + `aws-sdk-client-mock`):** score conversion math (distance 0.15 → similarity 0.85), threshold filtering, topK clamping, `ConditionalCheckFailedException` → 404 in update and delete, 500 bodies never contain internal messages, `buildEmbeddingText` output has no prep/cook sentence, search sends `SearchConditionExpression` only when the request has a filter (Section 18 lists the filters).
+- **Unit (vitest + `aws-sdk-client-mock`):** score conversion math (distance 0.15 → similarity 0.85), threshold filtering, topK clamping, `ConditionalCheckFailedException` → 404 in update and delete, 500 bodies never contain internal messages, `buildEmbeddingText` output has no prep/cook sentence, search sends `SearchConditionExpression` only when the request has a filter (Section 18 lists the filters), search projects exactly the stored attributes of a result and logs `vectorSearchRequestBytes` (Section 19).
 - **CDK assertions (`aws-cdk-lib/assertions`):** table is `PAY_PER_REQUEST`; the search function's policy contains `dynamodb:SearchVectors` and does **not** contain `dynamodb:*` or any `dynamodb:Put*`/`Delete*`; every function's policy is limited to its table ARN; log retention is set on all log groups; the custom resource exists and its properties carry dimensions/distance/index name. Run these against a synthesized `AppStage`, not the pipeline stack.
 - Do not attempt to unit test the live vector index; that is what `smoke.ts` is for.
 
@@ -491,3 +491,18 @@ Index: the three Number filters need three more inline filter attributes, and in
 Rollback: `on-event.ts` treats "index already exists" as success. A rollback to the old name is a no-op, and CloudFormation then deletes the new index.
 
 Follow-up (not part of this change): move the index from the custom resource to the CloudFormation-native `VectorIndexes` property. It needs `aws-cdk-lib` 2.272.0 or later and its own design.
+
+## 19. Addendum: search projection and consumed capacity (2026-12-15)
+
+The search call sends two more request options. The HTTP contract and the GraphQL contract do not change. IAM does not change: both options are part of `dynamodb:SearchVectors`.
+
+- `ProjectionExpression` names the eight stored attributes that a search result returns: `recipeId`, `name`, `cuisine`, `description`, `dietary`, `prepTimeMinutes`, `cookTimeMinutes`, `servings`. DynamoDB no longer returns `entityType`, `ingredients`, and `steps`. The handler never used them.
+- Every projected name uses a `#` alias in `ExpressionAttributeNames`. `name` is a DynamoDB reserved word, and a raw `name` returns `ValidationException`.
+- The list is `PROJECTED_ATTRIBUTES` in `functions/search-recipes/core.ts`. The compiler rejects a list that does not match `SearchResultShape`. A new result field therefore needs a new key in the list.
+- `ReturnConsumedCapacity: "TOTAL"` makes the response carry `ConsumedCapacity.VectorSearchRequestBytes`. The `search complete` log line records the value as `vectorSearchRequestBytes`.
+
+Measured on the Dev index on 2026-12-15 (14 items, `TopK` 100):
+
+- The projection does not change `VectorSearchRequestBytes`: 21733 with the projection and 21733 without it. The projection makes the response smaller only.
+- A filter lowers the value: 17278 for a filter that matched 4 items.
+- `TOTAL` and `INDEXES` return the same `ConsumedCapacity` shape.

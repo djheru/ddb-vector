@@ -1,7 +1,7 @@
 import { BedrockRuntimeClient, InvokeModelCommand } from "@aws-sdk/client-bedrock-runtime";
 import { DynamoDBClient, SearchVectorsCommand } from "@aws-sdk/client-dynamodb";
 import { mockClient } from "aws-sdk-client-mock";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handler } from "../../functions/search-recipes/index";
 import {
   apiEvent,
@@ -48,6 +48,13 @@ beforeEach(() => {
   setHandlerEnv();
   bedrockMock.on(InvokeModelCommand).resolves(embeddingResponse([0.1, 0.2, 0.3]));
 });
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+/** Result fields that the handler computes from `Score`; DynamoDB does not store them. */
+const COMPUTED_RESULT_FIELDS = ["similarity", "distance"];
 
 describe("search-recipes handler", () => {
   it("converts a cosine distance of 0.15 into similarity 0.85 and returns both", async () => {
@@ -169,6 +176,51 @@ describe("search-recipes handler", () => {
     );
     expect(response.statusCode).toBe(400);
     expect(bedrockMock.commandCalls(InvokeModelCommand)).toHaveLength(0);
+  });
+
+  it("projects exactly the stored attributes that a search result returns", async () => {
+    ddbMock.on(SearchVectorsCommand).resolves({
+      SearchResults: [{ Item: storedItem(TEST_UUID, "Spicy Chicken Stew", "mexican"), Score: 0.15 }],
+    });
+
+    const response = await handler(apiEvent({ body: { query: "stew" } }));
+
+    const input = ddbMock.commandCalls(SearchVectorsCommand)[0]!.args[0].input;
+    const names = input.ExpressionAttributeNames ?? {};
+    const placeholders = (input.ProjectionExpression ?? "").split(", ");
+    // `name` is a DynamoDB reserved word, so each attribute needs a `#` alias.
+    // DynamoDB also rejects a declared name that no expression uses.
+    expect([...placeholders].sort()).toEqual(Object.keys(names).sort());
+    const returned = Object.keys(parseSearchBody(response.body).results[0]!).filter(
+      (field) => !COMPUTED_RESULT_FIELDS.includes(field),
+    );
+    expect(placeholders.map((placeholder) => names[placeholder]).sort()).toEqual(returned.sort());
+  });
+
+  it("asks DynamoDB to report the vector search request bytes", async () => {
+    ddbMock.on(SearchVectorsCommand).resolves({ SearchResults: [] });
+
+    await handler(apiEvent({ body: { query: "stew" } }));
+
+    const input = ddbMock.commandCalls(SearchVectorsCommand)[0]!.args[0].input;
+    expect(input.ReturnConsumedCapacity).toBe("TOTAL");
+  });
+
+  it("logs the vector search request bytes that DynamoDB reports", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    ddbMock.on(SearchVectorsCommand).resolves({
+      SearchResults: [],
+      ConsumedCapacity: { VectorSearchRequestBytes: 21733 },
+    });
+
+    await handler(apiEvent({ body: { query: "stew" } }));
+
+    const entries = log.mock.calls.map(
+      ([line]) => JSON.parse(String(line)) as Record<string, unknown>,
+    );
+    expect(entries.find((entry) => entry.msg === "search complete")).toMatchObject({
+      vectorSearchRequestBytes: 21733,
+    });
   });
 
   it("sends SearchConditionExpression only when cuisine is provided", async () => {

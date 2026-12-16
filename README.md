@@ -232,6 +232,12 @@ storage, and `SearchVectors` calls are metered by DynamoDB separately from
 standard table usage. The pipeline itself accrues CodePipeline and CodeBuild
 charges per execution.
 
+Each `search complete` log line records `vectorSearchRequestBytes`. This is
+the number of bytes that DynamoDB bills for that search. A filter that matches
+fewer items lowers it. The search call asks DynamoDB for only the attributes
+that a result returns; this makes the response smaller, but it does not lower
+`vectorSearchRequestBytes`.
+
 ## Repository map
 
 | Path                                     | Purpose                                                   |
