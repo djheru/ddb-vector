@@ -1,4 +1,4 @@
-import type { CoreResult } from "./results";
+import type { CoreFailureKind, CoreResult } from "./results";
 
 /**
  * The lambdalith's response envelope. Direct Lambda resolvers surface thrown
@@ -7,7 +7,19 @@ import type { CoreResult } from "./results";
  * util.error(message, type) from this envelope, which is the AWS-documented
  * way to control errorType from a Lambda data source.
  */
-export type ResolverErrorType = "ValidationError" | "NotFoundError" | "InternalError";
+export type ResolverErrorType =
+  | "ValidationError"
+  | "NotFoundError"
+  | "ForbiddenError"
+  | "UnauthorizedError"
+  | "InternalError";
+
+const FAILURE_ERROR_TYPE = {
+  validation: "ValidationError",
+  not_found: "NotFoundError",
+  forbidden: "ForbiddenError",
+  unauthorized: "UnauthorizedError",
+} satisfies Record<CoreFailureKind, ResolverErrorType>;
 
 export interface ResolverError {
   error: { message: string; type: ResolverErrorType };
@@ -21,12 +33,7 @@ export type ResolverEnvelope<T> = ResolverData<T> | ResolverError;
 
 export const toEnvelope = <T>(result: CoreResult<T>): ResolverEnvelope<T> => {
   if (result.ok) return { data: result.value };
-  return {
-    error: {
-      message: result.message,
-      type: result.kind === "not_found" ? "NotFoundError" : "ValidationError",
-    },
-  };
+  return { error: { message: result.message, type: FAILURE_ERROR_TYPE[result.kind] } };
 };
 
 /**

@@ -1,0 +1,24 @@
+meta {
+  name: List My Recipes
+  type: http
+  seq: 13
+}
+
+get {
+  url: {{baseUrl}}/me/recipes?pageSize=10
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+}
+
+tests {
+  test("the list has the recipe that this run created", function () {
+    const ids = res.getBody().items.map(function (item) {
+      return item.recipeId;
+    });
+    expect(ids).to.include(bru.getVar("recipeId"));
+  });
+}

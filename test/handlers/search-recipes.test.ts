@@ -9,6 +9,8 @@ import {
   parseBody,
   setHandlerEnv,
   storedItem,
+  TEST_IMAGE_BASE_URL,
+  TEST_USER_ID,
   TEST_UUID,
 } from "./helpers";
 
@@ -52,9 +54,6 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
 });
-
-/** Result fields that the handler computes from `Score`; DynamoDB does not store them. */
-const COMPUTED_RESULT_FIELDS = ["similarity", "distance"];
 
 describe("search-recipes handler", () => {
   it("converts a cosine distance of 0.15 into similarity 0.85 and returns both", async () => {
@@ -178,12 +177,10 @@ describe("search-recipes handler", () => {
     expect(bedrockMock.commandCalls(InvokeModelCommand)).toHaveLength(0);
   });
 
-  it("projects exactly the stored attributes that a search result returns", async () => {
-    ddbMock.on(SearchVectorsCommand).resolves({
-      SearchResults: [{ Item: storedItem(TEST_UUID, "Spicy Chicken Stew", "mexican"), Score: 0.15 }],
-    });
+  it("projects exactly the stored attributes that a search result is built from", async () => {
+    ddbMock.on(SearchVectorsCommand).resolves({ SearchResults: [] });
 
-    const response = await handler(apiEvent({ body: { query: "stew" } }));
+    await handler(apiEvent({ body: { query: "stew" } }));
 
     const input = ddbMock.commandCalls(SearchVectorsCommand)[0]!.args[0].input;
     const names = input.ExpressionAttributeNames ?? {};
@@ -191,10 +188,78 @@ describe("search-recipes handler", () => {
     // `name` is a DynamoDB reserved word, so each attribute needs a `#` alias.
     // DynamoDB also rejects a declared name that no expression uses.
     expect([...placeholders].sort()).toEqual(Object.keys(names).sort());
-    const returned = Object.keys(parseSearchBody(response.body).results[0]!).filter(
-      (field) => !COMPUTED_RESULT_FIELDS.includes(field),
+    // ratingSum is read to compute ratingAverage. The embedding, the
+    // ingredients, and the steps are never read.
+    expect(placeholders.map((placeholder) => names[placeholder]).sort()).toEqual(
+      [
+        "recipeId",
+        "name",
+        "cuisine",
+        "description",
+        "dietary",
+        "prepTimeMinutes",
+        "cookTimeMinutes",
+        "servings",
+        "imageKey",
+        "ownerName",
+        "ratingCount",
+        "ratingSum",
+      ].sort(),
     );
-    expect(placeholders.map((placeholder) => names[placeholder]).sort()).toEqual(returned.sort());
+  });
+
+  it("returns every stored field of the projection, and only the documented fields", async () => {
+    const imageKey = `uploads/${TEST_USER_ID}/${TEST_UUID}.jpg`;
+    ddbMock.on(SearchVectorsCommand).resolves({
+      SearchResults: [
+        {
+          Item: {
+            ...storedItem(TEST_UUID, "Spicy Chicken Stew", "mexican"),
+            imageKey: { S: imageKey },
+            ownerName: { S: "Ada Cook" },
+            ratingSum: { N: "9" },
+            ratingCount: { N: "2" },
+          },
+          Score: 0.15,
+        },
+      ],
+    });
+
+    const response = await handler(apiEvent({ body: { query: "stew" } }));
+
+    expect(parseBody(response.body).results).toEqual([
+      {
+        recipeId: TEST_UUID,
+        name: "Spicy Chicken Stew",
+        cuisine: "mexican",
+        description: "A fiery, slow-simmered chicken stew with chipotle and tomatoes.",
+        dietary: ["gluten-free"],
+        prepTimeMinutes: 15,
+        cookTimeMinutes: 45,
+        servings: 4,
+        imageKey,
+        imageUrl: `${TEST_IMAGE_BASE_URL}/${imageKey}`,
+        ownerName: "Ada Cook",
+        ratingCount: 2,
+        ratingAverage: 4.5,
+        similarity: 0.85,
+        distance: 0.15,
+      },
+    ]);
+  });
+
+  it("reports zero ratings and no image for a recipe that has neither", async () => {
+    ddbMock.on(SearchVectorsCommand).resolves({
+      SearchResults: [{ Item: storedItem(TEST_UUID, "Spicy Chicken Stew", "mexican"), Score: 0.15 }],
+    });
+
+    const response = await handler(apiEvent({ body: { query: "stew" } }));
+
+    const result = (parseBody(response.body).results as Record<string, unknown>[])[0]!;
+    expect(result.ratingCount).toBe(0);
+    for (const absent of ["ratingAverage", "imageKey", "imageUrl", "ownerName", "ratingSum"]) {
+      expect(result, absent).not.toHaveProperty(absent);
+    }
   });
 
   it("asks DynamoDB to report the vector search request bytes", async () => {

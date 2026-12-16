@@ -2,8 +2,10 @@
 
 A serverless recipe service with semantic vector search, built on API Gateway,
 Lambda, Amazon Bedrock (Titan Text Embeddings V2), and DynamoDB **vector
-search**. Infrastructure is AWS CDK v2 in TypeScript; delivery is a
-self-mutating CDK Pipeline. This is a rebuild of
+search**. People sign in with Amazon Cognito to publish their own recipes with
+photos, and to comment on and rate the recipes of others. Anyone can browse
+and search without an account. Infrastructure is AWS CDK v2 in TypeScript;
+delivery is a self-mutating CDK Pipeline. This is a rebuild of
 [`andmoredev/recipe-catalog`](https://github.com/andmoredev/recipe-catalog)
 with the defects from its technical review corrected.
 
@@ -24,6 +26,11 @@ resource blocks the deployment until the index is `ACTIVE`.
   (`amazon.titan-embed-text-v2:0`), enabled per account and per region via the
   Bedrock console. Bedrock coverage is narrower than DynamoDB's; deploy to a
   region with both (us-east-1 and us-west-2 qualify).
+- **Two Route 53 public hosted zones** in the deployment account, one per
+  stage, each delegated from its parent domain. `lib/stage-config.ts` names
+  them. The pipeline stages create certificates and records in these zones;
+  a deployment waits forever on a zone that the parent does not delegate to.
+  Replace the names and zone ids with your own. A sandbox needs no zone.
 - **A CodeConnections GitHub connection** (one-time, manual): console >
   Developer Tools > Settings > Connections > create, authorize the GitHub app,
   copy the ARN into `cdk.json` under `codestarConnectionArn`. Also set
@@ -47,7 +54,12 @@ Synth (npm ci, npm test, cdk synth)  ->  Dev deploy  ->  ValidateDev  ->  manual
 - Unit tests and CDK assertions gate synthesis; a failing test deploys nothing.
 - The readiness resource in the `VectorIndex` construct keeps the Dev
   deployment "in progress" until the index is queryable, so `ValidateDev` (smoke test + Schemathesis
-  contract fuzzing) starts with zero waits or polling.
+  contract fuzzing) starts with zero waits or polling for the index.
+- `ValidateDev` runs as two short-lived Cognito users. A wrapper
+  (`scripts/with-test-users.ts`) creates them in the Dev user pool, passes
+  their ID tokens to the smoke script and to Schemathesis, and deletes the
+  users and every recipe that they created, also when a check fails. The
+  step's IAM policy works only on the user pool that carries the `Dev` tag.
 - The pipeline is self-mutating: changes to `lib/pipeline-stack.ts` take effect
   on the next push, before any stage deploys.
 
@@ -72,22 +84,108 @@ npx cdk deploy "Sandbox-<name>/*" -c sandbox=<name>    # or: npm run deploy:sand
 npx cdk destroy "Sandbox-<name>/*" -c sandbox=<name>   # or: npm run destroy:sandbox
 ```
 
-Stack names come out as `Dev-Recipecatalog`, `Prod-Recipecatalog`, and
-`Sandbox-<name>-Recipecatalog`.
+Each stage has two stacks: `<Stage>-Recipecatalog` (API, data, accounts,
+images) and `<Stage>-RecipecatalogWeb` (web hosting). The stage names are
+`Dev`, `Prod`, and `Sandbox-<name>`. A sandbox has no custom domain: its
+outputs give the generated API Gateway and Amplify addresses.
 
-## Fetching the API key
+## Accounts and access
 
-Every endpoint requires an `x-api-key` header. The stack outputs the key **id**
-(`ApiKeyId`), never the value. Fetch the value with:
+The REST API has no API key. A public web site cannot keep a key secret, so
+the key gave no protection. Access works like this:
 
-```bash
-aws apigateway get-api-key --api-key <ApiKeyId> --include-value --query value --output text
-```
+| Operation                                              | Who can call it              |
+| ------------------------------------------------------ | ---------------------------- |
+| `GET /recipes`, `GET /recipes/{recipeId}`              | Anyone                       |
+| `POST /recipes/search`                                 | Anyone                       |
+| `GET /recipes/{recipeId}/comments`                     | Anyone                       |
+| `POST /recipes`                                        | A signed-in user             |
+| `PUT /recipes/{recipeId}`, `DELETE /recipes/{recipeId}` | The owner of the recipe      |
+| `POST /recipes/{recipeId}/comments`                    | A signed-in user             |
+| `DELETE /recipes/{recipeId}/comments/{commentId}`      | The author of the comment    |
+| `GET` and `PUT /recipes/{recipeId}/rating`             | A signed-in user (own rating) |
+| `POST /uploads`                                        | A signed-in user             |
+| `GET /me/recipes`                                      | A signed-in user (own recipes) |
+
+A protected request carries the Cognito **ID token** in the `Authorization`
+header. API Gateway checks the token against the user pool before a function
+runs, and answers `401` when it is missing or invalid. A function answers
+`403` when the caller is signed in but is not the owner or the author.
+
+People create an account with an email address, a display name, and a
+password, and confirm the address with a code that Cognito sends. The stack
+outputs `UserPoolId` and `UserPoolClientId`. The client has no secret; it
+signs in with SRP, so the password never leaves the browser.
+
+Stage throttling is the brake on anonymous traffic: 50 requests per second for
+the API, and 10 per second for search, because every search calls Bedrock. Put
+AWS WAF in front of the API before a real launch.
+
+## Ownership, comments, and ratings
+
+- A recipe belongs to the user who created it. The response carries `ownerId`
+  and `ownerName`. The update and the delete are single conditional writes
+  (`attribute_exists(recipeId) AND ownerId = :caller`); no read comes first.
+- A comment has 1 to 2000 characters. The list is newest first and paginated.
+- A rating is 1 to 5. Each user has one rating per recipe; a new value
+  replaces the old one. A recipe response carries `ratingCount` and, when the
+  count is above zero, `ratingAverage`. The rating and the recipe totals change
+  in one DynamoDB transaction, so the totals cannot drift.
+- A deleted recipe takes its comments, ratings, and image with it.
+
+Comments, ratings, and the list of a user's recipes live in a second table
+(`CommunityTable`). The recipes table gets new attributes only and no new
+index: CloudFormation changes one index per stack operation, and the vector
+index is on that table.
+
+## Recipe images
+
+1. `POST /uploads` with `{ "contentType": "image/jpeg" }` (or `image/png`,
+   `image/webp`) returns `imageKey`, `uploadUrl`, and `fields`.
+2. Send a multipart `POST` to `uploadUrl` with every entry of `fields`, then
+   the file in a field named `file`. S3 enforces the signed policy: this key,
+   this content type, at most 5 MiB, within 300 seconds.
+3. Put `imageKey` in the recipe body. Recipe responses then carry `imageUrl`.
+
+The bucket is private. Images are served by a CloudFront distribution with
+origin access control. A recipe accepts only a key from its owner's own upload
+folder. An upload that no recipe uses stays in the bucket; add an S3 lifecycle
+rule or a cleanup job before a real launch.
+
+## Domains and CORS
+
+| Stage   | Site                                  | API                                       |
+| ------- | ------------------------------------- | ----------------------------------------- |
+| Dev     | `https://recipes-dev.philipdamra.dev` | `https://api.recipes-dev.philipdamra.dev` |
+| Prod    | `https://recipes.philipdamra.dev`     | `https://api.recipes.philipdamra.dev`     |
+| Sandbox | generated Amplify address             | generated API Gateway address             |
+
+The site and the API share a parent domain, but they are still different
+origins, so the browser still applies CORS. The API therefore answers every
+request with `Access-Control-Allow-Origin: *` (it uses no cookies, so the open
+origin exposes nothing), and API Gateway answers each preflight `OPTIONS`
+request from a mock integration with no authorizer. The OPTIONS methods are
+added to the API definition at synth (`lib/openapi.ts`); `openapi.yaml` stays
+a contract of real operations only.
+
+## Web hosting
+
+`lib/web-hosting-stack.ts` declares an Amplify Hosting app, one branch, and
+the site domain for each stage. The hosted zone is in the same account, so
+Amplify writes the certificate validation record and the alias record itself.
+The app has no repository connection: the pipeline builds `web/` with the
+outputs of the stage (API address, user pool, client id) and uploads the
+build, so a site always matches the API of its own stage. The app sends a
+Content-Security-Policy that limits browser connections to that API, Cognito,
+and the upload bucket.
 
 ## GraphQL API (AppSync)
 
-The same six operations are also exposed as a GraphQL API through AppSync,
-using a **lambdalith**: one Lambda data source serves every query and mutation,
+The six catalog operations (get, list, search, create, update, delete) are
+also exposed as a GraphQL API through AppSync. This is the **curator path**:
+its API key is not a user, so a recipe created here has no owner, and this API
+can change or delete any recipe. Keep the key private. Comments, ratings,
+uploads, and "my recipes" are REST only. The API uses a **lambdalith**: one Lambda data source serves every query and mutation,
 dispatching through a registry keyed by `ParentType.fieldName`
 (`functions/appsync/index.ts`). Both APIs share the transport-agnostic core
 modules in `functions/*/core.ts`; the schema lives at `graphql/schema.graphql`
@@ -112,25 +210,45 @@ maximum); rotation is manual.
 ## Seed and smoke
 
 ```bash
-API_URL=<ApiUrl output> API_KEY=<key value> npm run seed    # ~12 sample recipes
+# ~12 sample recipes through the curator path (they have no owner)
+GRAPHQL_URL=<GraphqlUrl output> GRAPHQL_API_KEY=<appsync key> npm run seed
 
-# end-to-end checks: REST leg + GraphQL leg
-API_URL=<ApiUrl output> API_KEY=<key value> \
-GRAPHQL_URL=<GraphqlUrl output> GRAPHQL_API_KEY=<appsync key> npm run smoke
+# end-to-end checks: REST leg + GraphQL leg, as two short-lived test users
+API_URL=<ApiUrl output> API_BASE_URL=<ApiBaseUrl output> \
+GRAPHQL_URL=<GraphqlUrl output> GRAPHQL_API_KEY=<appsync key> \
+USER_POOL_ID=<UserPoolId output> USER_POOL_CLIENT_ID=<UserPoolClientId output> \
+  npx tsx scripts/with-test-users.ts 'npm run smoke'
 ```
+
+The wrapper needs AWS credentials with `cognito-idp:AdminCreateUser`,
+`AdminSetUserPassword`, `AdminInitiateAuth`, and `AdminDeleteUser` on the
+pool. It works on a non-prod pool only: the Prod client does not allow the
+admin sign-in flow. The test users have `example.com` addresses and receive
+no email. Their passwords exist only in memory.
 
 ## Bruno collection (manual testing)
 
 Open the Bruno desktop app > File > Open Collection > select the `bruno/`
-folder. Pick the **Dev** environment, paste your deployed `baseUrl` and
-`graphqlUrl` over the placeholders, and enter the two key values as **secret
-vars** (secret vars are stored locally by Bruno and never committed): `apiKey`
-(API Gateway) and `graphqlApiKey` (AppSync, from `list-api-keys`). Run the
-happy-path requests top to bottom; `errors/` holds the REST negative cases.
-The `graphql/` folder mirrors the same sequence against the AppSync endpoint,
-with its own `graphql/errors/` asserting the typed `errorType` contract
-(`NotFoundError`, `ValidationError`) and the 401 for a bad key. Headless run:
-`npx @usebruno/cli run bruno --env Dev`.
+folder. Pick the **Dev** environment and paste your `graphqlUrl` over the
+placeholder. Enter two **secret vars** (Bruno stores secret vars locally and
+never commits them): `idToken` (the Cognito ID token of a signed-in user) and
+`graphqlApiKey` (AppSync, from `list-api-keys`). The collection sends
+`idToken` in the `Authorization` header of every REST request.
+
+To get an ID token for your own Dev account (it is valid for one hour):
+
+```bash
+aws cognito-idp admin-initiate-auth --user-pool-id <UserPoolId> \
+  --client-id <UserPoolClientId> --auth-flow ADMIN_USER_PASSWORD_AUTH \
+  --auth-parameters USERNAME=<your email>,PASSWORD=<your password> \
+  --query AuthenticationResult.IdToken --output text
+```
+
+Run the happy-path requests top to bottom; `errors/` holds the REST negative
+cases. The `graphql/` folder runs the catalog sequence against the AppSync
+endpoint, with its own `graphql/errors/` asserting the typed `errorType`
+contract (`NotFoundError`, `ValidationError`) and the 401 for a bad key.
+Headless run: `npx @usebruno/cli run bruno --env Dev`.
 
 ## Search score semantics
 
@@ -189,7 +307,9 @@ The GraphQL `searchRecipes` query takes the same filters as arguments.
 
 `GET /recipes` returns a cursor-paginated list ordered by name, backed by a
 sparse GSI (`RecipeListIndex`) with a static partition key, so listing never
-scans the table. Pass `pageSize` (1-50, default 20) and the `nextCursor` value
+scans the table. The index gives the ids and the order of a page; one
+`BatchGetItem` call then loads the recipes from the table, so a new recipe
+attribute never needs an index change. Pass `pageSize` (1-50, default 20) and the `nextCursor` value
 from a response as `cursor` to fetch the following page. Recipes written
 before this index existed lack its key attribute and stay invisible to the
 list until re-written (re-run the seeder if that matters to you).
@@ -237,7 +357,8 @@ mechanism, not access control**.
 
 ## Costs
 
-Every create, update, and search invokes Bedrock. Vector writes, vector
+Every create, update, and search invokes Bedrock. Search is public, so the
+10 requests per second throttle on that route is also the cost limit. Vector writes, vector
 storage, and `SearchVectors` calls are metered by DynamoDB separately from
 standard table usage. The pipeline itself accrues CodePipeline and CodeBuild
 charges per execution.
@@ -250,18 +371,27 @@ that a result returns; this makes the response smaller, but it does not lower
 
 ## Repository map
 
-| Path                                     | Purpose                                                   |
-| ---------------------------------------- | --------------------------------------------------------- |
-| `bin/app.ts`                             | CDK entry: pipeline stack + optional sandbox stage        |
-| `lib/pipeline-stack.ts`                  | CDK Pipelines definition (Synth, Dev, ValidateDev, Prod)  |
-| `lib/recipe-catalog-stack.ts`            | Table, functions, IAM, API, key/usage plan, vector index  |
-| `lib/constructs/vector-index.ts`         | Native vector index declaration + readiness gate          |
-| `custom-resources/vector-index-ready/`   | Readiness check: on-event (id only) + is-complete (poll)  |
-| `functions/`                             | The five handlers plus shared embedding/http/type modules |
-| `openapi/openapi.yaml`                   | Single source of truth for the HTTP contract              |
-| `bruno/`                                 | Manual test collection                                    |
-| `scripts/`                               | `seed.ts` and `smoke.ts`                                  |
-| `test/`                                  | vitest unit tests + CDK assertion tests                   |
+| Path                                     | Purpose                                                        |
+| ---------------------------------------- | -------------------------------------------------------------- |
+| `bin/app.ts`                             | CDK entry: pipeline stack + optional sandbox stage             |
+| `lib/pipeline-stack.ts`                  | CDK Pipelines definition (Synth, Dev, ValidateDev, Prod)       |
+| `lib/app-stage.ts`                       | One stage: the API stack and the web hosting stack             |
+| `lib/stage-config.ts`                    | Site domains, hosted zone ids, the environment tag             |
+| `lib/recipe-catalog-stack.ts`            | Tables, functions, IAM, REST API, GraphQL API, vector index    |
+| `lib/web-hosting-stack.ts`               | Amplify Hosting app, branch, site domain, security headers     |
+| `lib/openapi.ts`                         | Loads the contract, resolves placeholders, adds CORS preflight |
+| `lib/constructs/vector-index.ts`         | Native vector index declaration + readiness gate               |
+| `lib/constructs/user-directory.ts`       | Cognito user pool and its public client                        |
+| `lib/constructs/image-store.ts`          | Private image bucket + CloudFront distribution                 |
+| `lib/constructs/api-domain.ts`           | Certificate, API Gateway domain, alias record                  |
+| `custom-resources/vector-index-ready/`   | Readiness check: on-event (id only) + is-complete (poll)       |
+| `functions/`                             | Thirteen REST handlers, the AppSync lambdalith, shared modules |
+| `openapi/openapi.yaml`                   | Single source of truth for the HTTP contract                   |
+| `graphql/`                               | GraphQL schema and the shared resolver                         |
+| `web/`                                   | The web application (Vite, React, Tailwind CSS)                |
+| `bruno/`                                 | Manual test collection                                         |
+| `scripts/`                               | `seed.ts`, `smoke.ts`, and the test-user wrapper               |
+| `test/`                                  | vitest unit tests + CDK assertion tests                        |
 
 ## Scripts
 

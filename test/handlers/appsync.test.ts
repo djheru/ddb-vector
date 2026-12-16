@@ -1,5 +1,6 @@
 import { BedrockRuntimeClient, InvokeModelCommand } from "@aws-sdk/client-bedrock-runtime";
 import {
+  BatchGetItemCommand,
   ConditionalCheckFailedException,
   DeleteItemCommand,
   DynamoDBClient,
@@ -7,6 +8,8 @@ import {
   PutItemCommand,
   QueryCommand,
   SearchVectorsCommand,
+  TransactWriteItemsCommand,
+  UpdateItemCommand,
 } from "@aws-sdk/client-dynamodb";
 import { mockClient } from "aws-sdk-client-mock";
 import type { Context } from "aws-lambda";
@@ -18,6 +21,8 @@ import {
   embeddingResponse,
   setHandlerEnv,
   storedItem,
+  TEST_TABLE_NAME,
+  TEST_USER_ID,
   TEST_UUID,
   validRecipe,
 } from "./helpers";
@@ -99,6 +104,9 @@ describe("appsync lambdalith handler", () => {
     expect(typeof data.recipeId).toBe("string");
     const input = ddbMock.commandCalls(PutItemCommand)[0]!.args[0].input;
     expect(input.ConditionExpression).toBe("attribute_not_exists(recipeId)");
+    // The API key identifies no user: a curator recipe has no owner.
+    expect(input.Item).not.toHaveProperty("ownerId");
+    expect(ddbMock.commandCalls(TransactWriteItemsCommand)).toHaveLength(0);
   });
 
   it("returns a ValidationError envelope for Mutation.createRecipe with an invalid input", async () => {
@@ -113,7 +121,7 @@ describe("appsync lambdalith handler", () => {
 
   it("returns a NotFoundError envelope for Mutation.updateRecipe when the conditional write fails", async () => {
     bedrockMock.on(InvokeModelCommand).resolves(embeddingResponse([0.5, -0.25]));
-    ddbMock.on(PutItemCommand).rejects(conditionalFailure());
+    ddbMock.on(UpdateItemCommand).rejects(conditionalFailure());
 
     const error = errorOf(
       await invoke("Mutation", "updateRecipe", { recipeId: TEST_UUID, input: validRecipe }),
@@ -122,12 +130,32 @@ describe("appsync lambdalith handler", () => {
     expect(error).toEqual({ type: "NotFoundError", message: "Recipe not found" });
   });
 
-  it("resolves Mutation.deleteRecipe", async () => {
-    ddbMock.on(DeleteItemCommand).resolves({});
+  it("resolves Mutation.updateRecipe on a recipe that a user owns", async () => {
+    bedrockMock.on(InvokeModelCommand).resolves(embeddingResponse([0.5, -0.25]));
+    ddbMock.on(UpdateItemCommand).resolves({ Attributes: { ownerId: { S: TEST_USER_ID } } });
+
+    const data = dataOf(
+      await invoke("Mutation", "updateRecipe", { recipeId: TEST_UUID, input: validRecipe }),
+    );
+
+    expect(data.message).toBe("Recipe updated");
+    // The curator path checks existence only, never the owner.
+    const input = ddbMock.commandCalls(UpdateItemCommand)[0]!.args[0].input;
+    expect(input.ConditionExpression).toBe("attribute_exists(recipeId)");
+  });
+
+  it("resolves Mutation.deleteRecipe on a recipe that a user owns", async () => {
+    ddbMock.on(DeleteItemCommand).resolves({ Attributes: { ownerId: { S: TEST_USER_ID } } });
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
 
     const data = dataOf(await invoke("Mutation", "deleteRecipe", { recipeId: TEST_UUID }));
 
     expect(data.message).toBe("Recipe deleted");
+    const recipeDelete = ddbMock
+      .commandCalls(DeleteItemCommand)
+      .map((call) => call.args[0].input)
+      .find((input) => input.TableName === TEST_TABLE_NAME);
+    expect(recipeDelete?.ConditionExpression).toBe("attribute_exists(recipeId)");
   });
 
   it("resolves Query.searchRecipes and treats a null cuisine as absent", async () => {
@@ -230,15 +258,17 @@ describe("appsync lambdalith handler", () => {
   });
 
   it("resolves Query.listRecipes with a numeric GraphQL pageSize", async () => {
-    ddbMock.on(QueryCommand).resolves({
-      Items: [storedItem(TEST_UUID, "Spicy Chicken Stew", "mexican")],
+    ddbMock.on(QueryCommand).resolves({ Items: [{ recipeId: { S: TEST_UUID } }] });
+    ddbMock.on(BatchGetItemCommand).resolves({
+      Responses: { [TEST_TABLE_NAME]: [storedItem(TEST_UUID, "Spicy Chicken Stew", "mexican")] },
     });
 
     const data = dataOf(await invoke("Query", "listRecipes", { pageSize: 10, cursor: null })) as {
-      items: unknown[];
+      items: { ratingCount: number }[];
     };
 
     expect(data.items).toHaveLength(1);
+    expect(data.items[0]!.ratingCount).toBe(0);
     expect(ddbMock.commandCalls(QueryCommand)[0]!.args[0].input.Limit).toBe(10);
   });
 

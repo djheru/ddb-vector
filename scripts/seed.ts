@@ -1,9 +1,13 @@
 /**
- * Demo seeder: posts ~12 recipes spanning several cuisines and dietary tags
- * through the deployed API. Not idempotent by design; running it twice seeds
+ * Demo seeder: creates ~12 recipes spanning several cuisines and dietary tags
+ * in a deployed stage. Not idempotent by design; running it twice seeds
  * duplicates with fresh ids.
  *
- * Usage: API_URL=https://... API_KEY=... npx tsx scripts/seed.ts
+ * The seeder uses the GraphQL API, which is the curator path: its API key is
+ * not a user, so the seeded recipes have no owner and no signed-in user can
+ * change them. The REST API accepts a write only from a signed-in user.
+ *
+ * Usage: GRAPHQL_URL=https://... GRAPHQL_API_KEY=... npx tsx scripts/seed.ts
  */
 import type { RecipeInput } from "../functions/shared/types";
 
@@ -16,8 +20,12 @@ const requireEnv = (name: string): string => {
   return value;
 };
 
-const apiUrl = requireEnv("API_URL").replace(/\/$/, "");
-const apiKey = requireEnv("API_KEY");
+const graphqlUrl = requireEnv("GRAPHQL_URL");
+const graphqlApiKey = requireEnv("GRAPHQL_API_KEY");
+
+const CREATE_RECIPE_MUTATION = `mutation CreateRecipe($input: RecipeInput!) {
+  createRecipe(input: $input) { recipeId message }
+}`;
 
 // Small batches keep Bedrock throttling out of the picture while still
 // exercising concurrent creates.
@@ -220,22 +228,24 @@ const recipes: RecipeInput[] = [
 ];
 
 interface CreateResponse {
-  recipeId?: string;
-  error?: string;
+  data?: { createRecipe?: { recipeId?: string } | null };
+  errors?: { errorType?: string; message?: string }[];
 }
 
 const createRecipe = async (recipe: RecipeInput): Promise<boolean> => {
-  const response = await fetch(`${apiUrl}/recipes`, {
+  const response = await fetch(graphqlUrl, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "x-api-key": apiKey },
-    body: JSON.stringify(recipe),
+    headers: { "Content-Type": "application/json", "x-api-key": graphqlApiKey },
+    body: JSON.stringify({ query: CREATE_RECIPE_MUTATION, variables: { input: recipe } }),
   });
   const body = (await response.json()) as CreateResponse;
-  if (response.status !== 201) {
-    console.error(`FAIL ${recipe.name}: ${response.status} ${JSON.stringify(body)}`);
+  const recipeId = body.data?.createRecipe?.recipeId;
+  // GraphQL reports a failed mutation in the errors array with status 200.
+  if (!recipeId) {
+    console.error(`FAIL ${recipe.name}: ${response.status} ${JSON.stringify(body.errors ?? body)}`);
     return false;
   }
-  console.log(`Created ${recipe.name} (${recipe.cuisine}) -> ${body.recipeId}`);
+  console.log(`Created ${recipe.name} (${recipe.cuisine}) -> ${recipeId}`);
   return true;
 };
 

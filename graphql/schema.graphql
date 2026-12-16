@@ -8,8 +8,12 @@ type Ingredient {
   unit: String!
 }
 
-# Stored recipes always carry every field below: recipeToItem defaults the
-# optional numerics and dietary at write time.
+# Stored recipes always carry every non-null field below: recipeToItem
+# defaults the optional numerics and dietary at write time.
+#
+# The owner fields are null for a recipe that this API created: its API key is
+# not a user. The time fields are null for a recipe from before they existed.
+# ratingAverage is null while ratingCount is 0.
 type Recipe {
   recipeId: ID!
   name: String!
@@ -21,6 +25,14 @@ type Recipe {
   description: String!
   ingredients: [Ingredient!]!
   steps: [String!]!
+  imageKey: String
+  imageUrl: String
+  ownerId: ID
+  ownerName: String
+  createdAt: String
+  updatedAt: String
+  ratingCount: Int!
+  ratingAverage: Float
 }
 
 type RecipePage {
@@ -39,6 +51,11 @@ type SearchResult {
   prepTimeMinutes: Int
   cookTimeMinutes: Int
   servings: Int
+  imageKey: String
+  imageUrl: String
+  ownerName: String
+  ratingCount: Int!
+  ratingAverage: Float
   similarity: Float!
   distance: Float!
 }
@@ -80,6 +97,8 @@ input RecipeInput {
   description: String!
   ingredients: [IngredientInput!]!
   steps: [String!]!
+  # The key of an uploaded image (REST: POST /uploads). Null removes the image.
+  imageKey: String
 }
 
 type Query {

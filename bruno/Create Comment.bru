@@ -1,0 +1,28 @@
+meta {
+  name: Create Comment
+  type: http
+  seq: 7
+}
+
+post {
+  url: {{baseUrl}}/recipes/{{recipeId}}/comments
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "body": "Made it on a cold night. The chipotle is just right."
+  }
+}
+
+assert {
+  res.status: eq 201
+  res.body.commentId: isDefined
+  res.body.recipeId: eq {{recipeId}}
+  res.body.authorName: isDefined
+}
+
+script:post-response {
+  bru.setVar("commentId", res.body.commentId);
+}

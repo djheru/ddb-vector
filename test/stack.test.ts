@@ -2,6 +2,7 @@ import { App } from "aws-cdk-lib";
 import { Match, Template } from "aws-cdk-lib/assertions";
 import { describe, expect, it } from "vitest";
 import { AppStage } from "../lib/app-stage";
+import { SITE_DOMAINS } from "../lib/stage-config";
 
 const TEST_ENV = { account: "111111111111", region: "us-east-1" };
 
@@ -17,6 +18,7 @@ const synthStage = (
   const appStage = new AppStage(app, stage === "dev" ? "Dev" : "Prod", {
     stage,
     env: TEST_ENV,
+    domain: SITE_DOMAINS[stage],
   });
   return {
     template: Template.fromStack(appStage.stack),
@@ -26,6 +28,13 @@ const synthStage = (
 
 const dev = synthStage("dev");
 const prod = synthStage("prod");
+
+/** A personal sandbox stage: the dev settings with no custom domain. */
+const sandbox = ((): { template: Template; stackName: string } => {
+  const app = new App({ context: NO_BUNDLING_CONTEXT });
+  const appStage = new AppStage(app, "Sandbox-ci", { stage: "dev", env: TEST_ENV });
+  return { template: Template.fromStack(appStage.stack), stackName: appStage.stack.stackName };
+})();
 
 interface PolicyResource {
   Properties?: {
@@ -39,6 +48,40 @@ interface PolicyStatementJson {
   Resource: unknown;
   Effect: string;
 }
+
+const RECIPES_TABLE_ID = "RecipesTable058A1F33";
+
+/** Finds the one Lambda function that the construct with this id created. */
+const functionByConstructId = (
+  template: Template,
+  constructId: string,
+): { logicalId: string; fn: FunctionResource } => {
+  const functions = template.findResources("AWS::Lambda::Function") as Record<
+    string,
+    FunctionResource
+  >;
+  const pattern = new RegExp(`^${constructId}[0-9A-F]{8}$`);
+  const matches = Object.entries(functions).filter(([logicalId]) => pattern.test(logicalId));
+  if (matches.length !== 1) {
+    throw new Error(`Expected exactly one function for ${constructId}, found ${matches.length}`);
+  }
+  const [logicalId, fn] = matches[0]!;
+  return { logicalId, fn };
+};
+
+const roleOf = (template: Template, constructId: string): string => {
+  const role = functionByConstructId(template, constructId).fn.Properties?.Role?.["Fn::GetAtt"]?.[0];
+  if (!role) throw new Error(`${constructId} has no role`);
+  return role;
+};
+
+const communityTableId = (template: Template): string => {
+  const ids = Object.keys(template.findResources("AWS::DynamoDB::Table")).filter(
+    (id) => id !== RECIPES_TABLE_ID,
+  );
+  if (ids.length !== 1) throw new Error(`Expected one community table, found ${ids.length}`);
+  return ids[0]!;
+};
 
 interface FunctionResource {
   DependsOn?: string[];
@@ -118,6 +161,34 @@ describe("DynamoDB table", () => {
     prod.template.hasResource("AWS::DynamoDB::Table", {
       DeletionPolicy: "Retain",
       Properties: {
+        KeySchema: [{ AttributeName: "recipeId", KeyType: "HASH" }],
+        DeletionProtectionEnabled: true,
+        PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true },
+      },
+    });
+  });
+});
+
+describe("community table", () => {
+  const keySchema = [
+    { AttributeName: "pk", KeyType: "HASH" },
+    { AttributeName: "sk", KeyType: "RANGE" },
+  ];
+
+  it("is a second on-demand table with a pk/sk key and no secondary index", () => {
+    dev.template.resourceCountIs("AWS::DynamoDB::Table", 2);
+    dev.template.hasResourceProperties("AWS::DynamoDB::Table", {
+      BillingMode: "PAY_PER_REQUEST",
+      KeySchema: keySchema,
+      GlobalSecondaryIndexes: Match.absent(),
+    });
+  });
+
+  it("is retained, deletion-protected, and PITR-enabled in prod", () => {
+    prod.template.hasResource("AWS::DynamoDB::Table", {
+      DeletionPolicy: "Retain",
+      Properties: {
+        KeySchema: keySchema,
         DeletionProtectionEnabled: true,
         PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true },
       },
@@ -126,13 +197,15 @@ describe("DynamoDB table", () => {
 });
 
 describe("search function IAM policy", () => {
-  const roleId = findFunctionRoleByEnvVars(
-    dev.template,
-    ["VECTOR_INDEX_NAME"],
-    ["LIST_INDEX_NAME"],
-  );
+  const roleId = roleOf(dev.template, "SearchRecipesFunction");
   const statements = statementsForRole(dev.template, roleId);
   const actions = actionsOf(statements);
+
+  it("is the function that the env-var fingerprint also identifies", () => {
+    expect(
+      findFunctionRoleByEnvVars(dev.template, ["VECTOR_INDEX_NAME"], ["LIST_INDEX_NAME"]),
+    ).toBe(roleId);
+  });
 
   it("contains exactly dynamodb:SearchVectors for DynamoDB", () => {
     const dynamoActions = actions.filter((action) =>
@@ -167,14 +240,87 @@ describe("search function IAM policy", () => {
   });
 });
 
-describe("least privilege across all functions", () => {
-  it("every dynamodb statement in the stack is scoped to the recipes table, never *", () => {
-    const tableIds = Object.keys(
-      dev.template.findResources("AWS::DynamoDB::Table"),
-    );
-    expect(tableIds).toHaveLength(1);
-    const tableId = tableIds[0]!;
+// The exact action set of every function role. A new action in the stack
+// fails this table until it is added here on purpose.
+const EXPECTED_ACTIONS: Record<string, string[]> = {
+  CreateRecipeFunction: ["bedrock:InvokeModel", "dynamodb:PutItem"],
+  GetRecipeFunction: ["dynamodb:GetItem"],
+  UpdateRecipeFunction: ["bedrock:InvokeModel", "dynamodb:UpdateItem", "s3:DeleteObject"],
+  DeleteRecipeFunction: [
+    "dynamodb:BatchWriteItem",
+    "dynamodb:DeleteItem",
+    "dynamodb:Query",
+    "s3:DeleteObject",
+  ],
+  SearchRecipesFunction: ["bedrock:InvokeModel", "dynamodb:SearchVectors"],
+  ListRecipesFunction: ["dynamodb:BatchGetItem", "dynamodb:Query"],
+  ListCommentsFunction: ["dynamodb:Query"],
+  CreateCommentFunction: ["dynamodb:ConditionCheckItem", "dynamodb:PutItem"],
+  DeleteCommentFunction: ["dynamodb:DeleteItem"],
+  GetRatingFunction: ["dynamodb:GetItem"],
+  PutRatingFunction: ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"],
+  CreateUploadFunction: ["s3:PutObject"],
+  ListMyRecipesFunction: ["dynamodb:BatchGetItem", "dynamodb:Query"],
+  AppSyncResolverFunction: [
+    "bedrock:InvokeModel",
+    "dynamodb:BatchGetItem",
+    "dynamodb:BatchWriteItem",
+    "dynamodb:DeleteItem",
+    "dynamodb:GetItem",
+    "dynamodb:PutItem",
+    "dynamodb:Query",
+    "dynamodb:SearchVectors",
+    "dynamodb:UpdateItem",
+    "s3:DeleteObject",
+  ],
+};
 
+/** The table logical ids that the statements granting `action` to the role name. */
+const tablesFor = (constructId: string, action: string): string[] => {
+  const community = communityTableId(dev.template);
+  const json = JSON.stringify(
+    statementsForRole(dev.template, roleOf(dev.template, constructId))
+      .filter((statement) => actionsOf([statement]).includes(action))
+      .map((statement) => statement.Resource),
+  );
+  return [
+    ...(json.includes(RECIPES_TABLE_ID) ? ["recipes"] : []),
+    ...(json.includes(community) ? ["community"] : []),
+  ];
+};
+
+describe("least privilege across all functions", () => {
+  it("gives every function exactly its expected actions", () => {
+    for (const [constructId, expected] of Object.entries(EXPECTED_ACTIONS)) {
+      const actions = actionsOf(statementsForRole(dev.template, roleOf(dev.template, constructId)));
+      expect([...new Set(actions)].sort(), constructId).toEqual(expected);
+    }
+  });
+
+  it("covers every application function in the stack", () => {
+    const functions = Object.entries(
+      dev.template.findResources("AWS::Lambda::Function") as Record<string, FunctionResource>,
+    ).filter(([, fn]) => fn.Properties?.Runtime === "nodejs24.x" && "TABLE_NAME" in (fn.Properties?.Environment?.Variables ?? {}) || false);
+    // Every function that reads or writes the recipes table is in the table above.
+    for (const [logicalId] of functions) {
+      const known = Object.keys(EXPECTED_ACTIONS).some((id) =>
+        new RegExp(`^${id}[0-9A-F]{8}$`).test(logicalId),
+      );
+      expect(known, `${logicalId} has no entry in EXPECTED_ACTIONS`).toBe(true);
+    }
+  });
+
+  it("never grants a wildcard action or a scan", () => {
+    const policies = dev.template.findResources("AWS::IAM::Policy") as Record<string, PolicyResource>;
+    const actions = actionsOf(
+      Object.values(policies).flatMap((policy) => policy.Properties?.PolicyDocument?.Statement ?? []),
+    );
+    expect(actions.filter((action) => action.endsWith(":*") || action === "*")).toEqual([]);
+    expect(actions).not.toContain("dynamodb:Scan");
+  });
+
+  it("scopes every dynamodb statement to a table of this stack, never *", () => {
+    const tableIds = [RECIPES_TABLE_ID, communityTableId(dev.template)];
     const policies = dev.template.findResources("AWS::IAM::Policy") as Record<
       string,
       PolicyResource
@@ -185,24 +331,42 @@ describe("least privilege across all functions", () => {
         actionsOf([statement]).some((action) => action.startsWith("dynamodb:")),
       );
 
-    expect(dynamoStatements.length).toBeGreaterThanOrEqual(8);
+    expect(dynamoStatements.length).toBeGreaterThanOrEqual(15);
     for (const statement of dynamoStatements) {
       const resourceJson = JSON.stringify(statement.Resource);
-      expect(resourceJson).toContain(tableId);
+      expect(tableIds.some((id) => resourceJson.includes(id))).toBe(true);
       expect(resourceJson).not.toBe('"*"');
     }
   });
 
-  it("read-path functions carry only their single table action", () => {
-    for (const [envMarker, excluded, expected] of [
-      ["VECTOR_INDEX_NAME", "LIST_INDEX_NAME", "dynamodb:SearchVectors"],
-      ["LIST_INDEX_NAME", "VECTOR_INDEX_NAME", "dynamodb:Query"],
-    ] as const) {
-      const roleId = findFunctionRoleByEnvVars(dev.template, [envMarker], [excluded]);
-      const dynamoActions = actionsOf(
-        statementsForRole(dev.template, roleId),
-      ).filter((action) => action.startsWith("dynamodb:"));
-      expect(dynamoActions).toEqual([expected]);
+  it("gives each action only the table that its code path uses", () => {
+    // A transaction needs the action of each item on that item's table.
+    expect(tablesFor("CreateRecipeFunction", "dynamodb:PutItem")).toEqual(["recipes", "community"]);
+    expect(tablesFor("UpdateRecipeFunction", "dynamodb:UpdateItem")).toEqual(["recipes"]);
+    expect(tablesFor("DeleteRecipeFunction", "dynamodb:DeleteItem")).toEqual(["recipes", "community"]);
+    expect(tablesFor("DeleteRecipeFunction", "dynamodb:Query")).toEqual(["community"]);
+    expect(tablesFor("DeleteRecipeFunction", "dynamodb:BatchWriteItem")).toEqual(["community"]);
+    expect(tablesFor("ListRecipesFunction", "dynamodb:BatchGetItem")).toEqual(["recipes"]);
+    expect(tablesFor("ListCommentsFunction", "dynamodb:Query")).toEqual(["community"]);
+    expect(tablesFor("CreateCommentFunction", "dynamodb:ConditionCheckItem")).toEqual(["recipes"]);
+    expect(tablesFor("CreateCommentFunction", "dynamodb:PutItem")).toEqual(["community"]);
+    expect(tablesFor("DeleteCommentFunction", "dynamodb:DeleteItem")).toEqual(["community"]);
+    expect(tablesFor("GetRatingFunction", "dynamodb:GetItem")).toEqual(["community"]);
+    expect(tablesFor("PutRatingFunction", "dynamodb:GetItem")).toEqual(["recipes", "community"]);
+    expect(tablesFor("PutRatingFunction", "dynamodb:PutItem")).toEqual(["community"]);
+    expect(tablesFor("PutRatingFunction", "dynamodb:UpdateItem")).toEqual(["recipes"]);
+    expect(tablesFor("ListMyRecipesFunction", "dynamodb:Query")).toEqual(["community"]);
+    expect(tablesFor("ListMyRecipesFunction", "dynamodb:BatchGetItem")).toEqual(["recipes"]);
+  });
+
+  it("limits every s3 object statement to the uploads prefix of the image bucket", () => {
+    const policies = dev.template.findResources("AWS::IAM::Policy") as Record<string, PolicyResource>;
+    const s3Statements = Object.values(policies)
+      .flatMap((policy) => policy.Properties?.PolicyDocument?.Statement ?? [])
+      .filter((statement) => actionsOf([statement]).some((action) => action.startsWith("s3:")));
+    expect(s3Statements.length).toBeGreaterThanOrEqual(4);
+    for (const statement of s3Statements) {
+      expect(JSON.stringify(statement.Resource)).toContain("/uploads/*");
     }
   });
 });
@@ -212,7 +376,7 @@ describe("log retention", () => {
     const logGroups = dev.template.findResources(
       "AWS::Logs::LogGroup",
     ) as Record<string, { Properties?: { RetentionInDays?: number } }>;
-    expect(Object.keys(logGroups).length).toBeGreaterThanOrEqual(8);
+    expect(Object.keys(logGroups).length).toBeGreaterThanOrEqual(15);
     for (const [id, logGroup] of Object.entries(logGroups)) {
       expect(
         logGroup.Properties?.RetentionInDays,
@@ -244,17 +408,33 @@ interface TableResource {
 const VECTOR_INDEX_NAME = "RecipeEmbeddingIndexV3";
 
 describe("native vector index", () => {
-  const tables = dev.template.findResources("AWS::DynamoDB::Table") as Record<
+  const allTables = dev.template.findResources("AWS::DynamoDB::Table") as Record<
     string,
     TableResource
   >;
+  const tables = { [RECIPES_TABLE_ID]: allTables[RECIPES_TABLE_ID] ?? {} };
   const searchCapableFunctions = (): FunctionResource[] =>
     Object.values(
       dev.template.findResources("AWS::Lambda::Function") as Record<string, FunctionResource>,
     ).filter((fn) => "VECTOR_INDEX_NAME" in (fn.Properties?.Environment?.Variables ?? {}));
 
   it("keeps the table's logical id, so CloudFormation does not replace the table", () => {
-    expect(Object.keys(tables)).toEqual(["RecipesTable058A1F33"]);
+    expect(Object.keys(allTables)).toContain(RECIPES_TABLE_ID);
+    dev.template.hasResourceProperties("AWS::DynamoDB::Table", {
+      KeySchema: [{ AttributeName: "recipeId", KeyType: "HASH" }],
+      VectorIndexes: Match.anyValue(),
+    });
+  });
+
+  // A vector-indexed table takes one index creation or deletion per stack
+  // operation, and Prod receives many commits in one operation. The community
+  // features therefore add no index to this table.
+  it("still has exactly one secondary index and one vector index", () => {
+    const table = allTables[RECIPES_TABLE_ID] as {
+      Properties?: { GlobalSecondaryIndexes?: unknown[]; VectorIndexes?: unknown[] };
+    };
+    expect(table.Properties?.GlobalSecondaryIndexes).toHaveLength(1);
+    expect(table.Properties?.VectorIndexes).toHaveLength(1);
   });
 
   // Index configuration is immutable, and CloudFormation creates or deletes
@@ -347,6 +527,30 @@ describe("native vector index", () => {
   });
 });
 
+interface OperationJson {
+  operationId?: string;
+  security?: unknown[];
+  responses?: Record<string, { headers?: Record<string, unknown> }>;
+  "x-amazon-apigateway-integration"?: {
+    type?: string;
+    responses?: { default?: { statusCode?: string; responseParameters?: Record<string, string> } };
+  };
+}
+
+const HTTP_METHODS = ["get", "post", "put", "delete"];
+const PUBLIC_OPERATIONS = ["getRecipe", "listComments", "listRecipes", "searchRecipes"];
+const PROTECTED_OPERATIONS = [
+  "createComment",
+  "createRecipe",
+  "createUpload",
+  "deleteComment",
+  "deleteRecipe",
+  "getMyRating",
+  "listMyRecipes",
+  "rateRecipe",
+  "updateRecipe",
+];
+
 describe("API", () => {
   const apis = dev.template.findResources("AWS::ApiGateway::RestApi") as Record<
     string,
@@ -354,68 +558,111 @@ describe("API", () => {
   >;
   const api = Object.values(apis)[0];
   const body = api?.Properties?.Body;
+  const paths = (body?.paths ?? {}) as Record<string, Record<string, OperationJson>>;
+  const operations = Object.values(paths).flatMap((path) =>
+    Object.entries(path)
+      .filter(([method]) => HTTP_METHODS.includes(method))
+      .map(([, operation]) => operation),
+  );
 
   it("has no unresolved placeholders in the synthesized definition", () => {
-    const bodyJson = JSON.stringify(body);
-    for (const placeholder of [
-      "${CreateRecipeFunctionArn}",
-      "${GetRecipeFunctionArn}",
-      "${UpdateRecipeFunctionArn}",
-      "${DeleteRecipeFunctionArn}",
-      "${SearchRecipesFunctionArn}",
-      "${ListRecipesFunctionArn}",
-      "${Region}",
-      "${Partition}",
-    ]) {
-      expect(bodyJson).not.toContain(placeholder);
-    }
+    expect(JSON.stringify(body)).not.toMatch(/\$\{[A-Za-z]+\}/);
   });
 
-  it("declares the x-api-key security scheme and applies it to every operation", () => {
+  it("checks the ID token against the user pool of this stack", () => {
     const components = body?.components as
-      | { securitySchemes?: Record<string, { name?: string }> }
+      | { securitySchemes?: Record<string, Record<string, unknown>> }
       | undefined;
-    expect(components?.securitySchemes?.ApiKeyAuth?.name).toBe("x-api-key");
+    const scheme = components?.securitySchemes?.CognitoAuth;
+    expect(scheme?.name).toBe("Authorization");
+    expect(scheme?.["x-amazon-apigateway-authtype"]).toBe("cognito_user_pools");
+    const [userPoolId] = Object.keys(dev.template.findResources("AWS::Cognito::UserPool"));
+    expect(scheme?.["x-amazon-apigateway-authorizer"]).toEqual({
+      type: "cognito_user_pools",
+      providerARNs: [{ "Fn::GetAtt": [userPoolId, "Arn"] }],
+    });
+  });
 
-    const paths = body?.paths as Record<
-      string,
-      Record<string, { security?: unknown[] }>
-    >;
-    const operations = Object.values(paths).flatMap((path) =>
-      Object.entries(path)
-        .filter(([method]) => ["get", "post", "put", "delete"].includes(method))
-        .map(([, operation]) => operation),
+  it("leaves the four read operations public", () => {
+    const publicOperations = operations
+      .filter((operation) => operation.security === undefined)
+      .map((operation) => operation.operationId)
+      .sort();
+    expect(publicOperations).toEqual(PUBLIC_OPERATIONS);
+  });
+
+  it("puts every write and every per-user read behind the Cognito authorizer", () => {
+    const protectedOperations = operations.filter((operation) => operation.security !== undefined);
+    expect(protectedOperations.map((operation) => operation.operationId).sort()).toEqual(
+      PROTECTED_OPERATIONS,
     );
-    expect(operations.length).toBe(6);
-    for (const operation of operations) {
-      expect(operation.security).toEqual([{ ApiKeyAuth: [] }]);
+    for (const operation of protectedOperations) {
+      expect(operation.security).toEqual([{ CognitoAuth: [] }]);
     }
   });
 
-  it("throttles the deployed stage at 20 rps with burst 40", () => {
+  it("answers the CORS preflight of every path with a mock integration and no authorizer", () => {
+    expect(Object.keys(paths).length).toBe(8);
+    for (const [path, methods] of Object.entries(paths)) {
+      const preflight = methods.options;
+      expect(preflight, `${path} has no OPTIONS method`).toBeDefined();
+      expect(preflight?.security).toBeUndefined();
+      const integration = preflight?.["x-amazon-apigateway-integration"];
+      expect(integration?.type).toBe("mock");
+      const headers = integration?.responses?.default?.responseParameters ?? {};
+      expect(headers["method.response.header.Access-Control-Allow-Origin"]).toBe("'*'");
+      expect(headers["method.response.header.Access-Control-Allow-Headers"]).toBe(
+        "'Content-Type,Authorization'",
+      );
+      const allowed = headers["method.response.header.Access-Control-Allow-Methods"] ?? "";
+      for (const method of Object.keys(methods)) {
+        expect(allowed, `${path} preflight`).toContain(method.toUpperCase());
+      }
+    }
+  });
+
+  it("adds the CORS header to every gateway-generated error", () => {
+    const gatewayResponses = body?.["x-amazon-apigateway-gateway-responses"] as Record<
+      string,
+      { responseParameters?: Record<string, string> }
+    >;
+    for (const type of ["DEFAULT_4XX", "DEFAULT_5XX", "BAD_REQUEST_BODY"]) {
+      expect(
+        gatewayResponses[type]?.responseParameters?.[
+          "gatewayresponse.header.Access-Control-Allow-Origin"
+        ],
+        type,
+      ).toBe("'*'");
+    }
+  });
+
+  it("throttles the stage at 50 rps and the search route, which calls Bedrock, at 10 rps", () => {
     dev.template.hasResourceProperties("AWS::ApiGateway::Stage", {
       StageName: "prod",
       MethodSettings: Match.arrayWith([
         Match.objectLike({
           HttpMethod: "*",
           ResourcePath: "/*",
-          ThrottlingRateLimit: 20,
-          ThrottlingBurstLimit: 40,
+          ThrottlingRateLimit: 50,
+          ThrottlingBurstLimit: 100,
+        }),
+        Match.objectLike({
+          HttpMethod: "POST",
+          ResourcePath: "/~1recipes~1search",
+          ThrottlingRateLimit: 10,
+          ThrottlingBurstLimit: 20,
         }),
       ]),
     });
   });
 
-  it("has an API key attached to a throttled and quota-bound usage plan", () => {
-    dev.template.resourceCountIs("AWS::ApiGateway::ApiKey", 1);
-    dev.template.hasResourceProperties("AWS::ApiGateway::UsagePlan", {
-      Throttle: { RateLimit: 10, BurstLimit: 20 },
-      Quota: { Limit: 10000, Period: "DAY" },
-    });
-    dev.template.resourceCountIs("AWS::ApiGateway::UsagePlanKey", 1);
+  it("has no API key and no usage plan: a public site cannot keep a key secret", () => {
+    dev.template.resourceCountIs("AWS::ApiGateway::ApiKey", 0);
+    dev.template.resourceCountIs("AWS::ApiGateway::UsagePlan", 0);
+    expect(JSON.stringify(body)).not.toContain("x-api-key");
   });
 
-  it("grants apigateway invoke permission on all six functions", () => {
+  it("grants apigateway invoke permission on all thirteen functions", () => {
     const permissions = dev.template.findResources(
       "AWS::Lambda::Permission",
     ) as Record<string, { Properties?: { Principal?: string } }>;
@@ -423,7 +670,154 @@ describe("API", () => {
       (permission) =>
         permission.Properties?.Principal === "apigateway.amazonaws.com",
     );
-    expect(apiPermissions).toHaveLength(6);
+    expect(apiPermissions).toHaveLength(13);
+  });
+});
+
+describe("API custom domain", () => {
+  it("serves the dev API at api.recipes-dev.philipdamra.dev over TLS 1.2", () => {
+    dev.template.hasResourceProperties("AWS::ApiGateway::DomainName", {
+      DomainName: "api.recipes-dev.philipdamra.dev",
+      EndpointConfiguration: { Types: ["REGIONAL"] },
+      SecurityPolicy: "TLS_1_2",
+    });
+    dev.template.resourceCountIs("AWS::ApiGateway::BasePathMapping", 1);
+  });
+
+  it("serves the prod API at api.recipes.philipdamra.dev", () => {
+    prod.template.hasResourceProperties("AWS::ApiGateway::DomainName", {
+      DomainName: "api.recipes.philipdamra.dev",
+    });
+  });
+
+  it("validates the certificate through the hosted zone of the stage", () => {
+    dev.template.hasResourceProperties("AWS::CertificateManager::Certificate", {
+      DomainName: "api.recipes-dev.philipdamra.dev",
+      ValidationMethod: "DNS",
+      DomainValidationOptions: [
+        { DomainName: "api.recipes-dev.philipdamra.dev", HostedZoneId: "Z02980511A0SGU6C60MTY" },
+      ],
+    });
+    prod.template.hasResourceProperties("AWS::CertificateManager::Certificate", {
+      DomainValidationOptions: [
+        { DomainName: "api.recipes.philipdamra.dev", HostedZoneId: "Z079114226XLB6GXAEAO5" },
+      ],
+    });
+  });
+
+  it("points an alias record in the hosted zone at the API domain", () => {
+    dev.template.hasResourceProperties("AWS::Route53::RecordSet", {
+      Name: "api.recipes-dev.philipdamra.dev.",
+      Type: "A",
+      HostedZoneId: "Z02980511A0SGU6C60MTY",
+      AliasTarget: Match.anyValue(),
+    });
+  });
+
+  it("gives a sandbox stage no domain, certificate, or record", () => {
+    sandbox.template.resourceCountIs("AWS::ApiGateway::DomainName", 0);
+    sandbox.template.resourceCountIs("AWS::CertificateManager::Certificate", 0);
+    sandbox.template.resourceCountIs("AWS::Route53::RecordSet", 0);
+  });
+});
+
+describe("user pool", () => {
+  it("lets a visitor sign up with an email address, a name, and a strong password", () => {
+    dev.template.hasResourceProperties("AWS::Cognito::UserPool", {
+      AdminCreateUserConfig: { AllowAdminCreateUserOnly: false },
+      UsernameAttributes: ["email"],
+      AutoVerifiedAttributes: ["email"],
+      Policies: {
+        PasswordPolicy: {
+          MinimumLength: 8,
+          RequireLowercase: true,
+          RequireUppercase: true,
+          RequireNumbers: true,
+          RequireSymbols: true,
+        },
+      },
+      Schema: Match.arrayWith([Match.objectLike({ Name: "name", Required: true, Mutable: true })]),
+    });
+  });
+
+  it("has one public client with SRP sign-in and no client secret", () => {
+    dev.template.resourceCountIs("AWS::Cognito::UserPoolClient", 1);
+    dev.template.hasResourceProperties("AWS::Cognito::UserPoolClient", {
+      GenerateSecret: false,
+      PreventUserExistenceErrors: "ENABLED",
+      ExplicitAuthFlows: Match.arrayWith(["ALLOW_USER_SRP_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"]),
+    });
+  });
+
+  it("carries the environment tag that limits the pipeline's test-user permissions", () => {
+    dev.template.hasResourceProperties("AWS::Cognito::UserPool", {
+      UserPoolTags: { "recipecatalog:environment": "Dev" },
+    });
+    prod.template.hasResourceProperties("AWS::Cognito::UserPool", {
+      UserPoolTags: { "recipecatalog:environment": "Prod" },
+    });
+  });
+
+  it("keeps the accounts when the prod stack is deleted, and not in dev", () => {
+    prod.template.hasResource("AWS::Cognito::UserPool", {
+      DeletionPolicy: "Retain",
+      Properties: { DeletionProtection: "ACTIVE" },
+    });
+    dev.template.hasResource("AWS::Cognito::UserPool", { DeletionPolicy: "Delete" });
+  });
+});
+
+describe("recipe images", () => {
+  it("keeps the bucket private and accepts browser uploads through CORS", () => {
+    dev.template.hasResourceProperties("AWS::S3::Bucket", {
+      PublicAccessBlockConfiguration: {
+        BlockPublicAcls: true,
+        BlockPublicPolicy: true,
+        IgnorePublicAcls: true,
+        RestrictPublicBuckets: true,
+      },
+      CorsConfiguration: {
+        CorsRules: [Match.objectLike({ AllowedMethods: ["POST"], AllowedOrigins: ["*"] })],
+      },
+    });
+  });
+
+  it("serves images through CloudFront with origin access control, HTTPS only", () => {
+    dev.template.resourceCountIs("AWS::CloudFront::OriginAccessControl", 1);
+    dev.template.hasResourceProperties("AWS::CloudFront::Distribution", {
+      DistributionConfig: Match.objectLike({
+        DefaultCacheBehavior: Match.objectLike({ ViewerProtocolPolicy: "redirect-to-https" }),
+      }),
+    });
+    dev.template.hasResourceProperties("AWS::S3::BucketPolicy", {
+      PolicyDocument: {
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Action: "s3:GetObject",
+            Principal: { Service: "cloudfront.amazonaws.com" },
+          }),
+        ]),
+      },
+    });
+  });
+
+  it("keeps the images when the prod stack is deleted", () => {
+    prod.template.hasResource("AWS::S3::Bucket", { DeletionPolicy: "Retain" });
+    prod.template.resourceCountIs("Custom::S3AutoDeleteObjects", 0);
+  });
+
+  it("gives the image URL base to every function that returns recipes", () => {
+    for (const constructId of [
+      "GetRecipeFunction",
+      "ListRecipesFunction",
+      "SearchRecipesFunction",
+      "ListMyRecipesFunction",
+      "AppSyncResolverFunction",
+    ]) {
+      const variables =
+        functionByConstructId(dev.template, constructId).fn.Properties?.Environment?.Variables ?? {};
+      expect(JSON.stringify(variables.IMAGE_BASE_URL), constructId).toContain("DomainName");
+    }
   });
 });
 
@@ -457,22 +851,19 @@ describe("list GSI and list function", () => {
     expect(JSON.stringify(secondaryIndexes)).not.toContain('"embedding"');
   });
 
-  it("grants the list function exactly dynamodb:Query on the list index", () => {
-    const roleId = findFunctionRoleByEnvVars(
-      dev.template,
-      ["LIST_INDEX_NAME"],
-      ["VECTOR_INDEX_NAME"],
-    );
+  it("grants the list function dynamodb:Query on the list index only", () => {
+    const roleId = roleOf(dev.template, "ListRecipesFunction");
     const statements = statementsForRole(dev.template, roleId);
-    const dynamoActions = actionsOf(statements).filter((action) =>
-      action.startsWith("dynamodb:"),
-    );
-    expect(dynamoActions).toEqual(["dynamodb:Query"]);
 
     const queryStatement = statements.find((statement) =>
       actionsOf([statement]).includes("dynamodb:Query"),
     );
     expect(JSON.stringify(queryStatement?.Resource)).toContain("/index/RecipeListIndex");
+    // The page comes from the index. The items come from the table.
+    const batchStatement = statements.find((statement) =>
+      actionsOf([statement]).includes("dynamodb:BatchGetItem"),
+    );
+    expect(JSON.stringify(batchStatement?.Resource)).not.toContain("/index/");
   });
 });
 
@@ -496,19 +887,26 @@ describe("stage naming", () => {
     expect(dev.stackName).toBe("Dev-Recipecatalog");
     expect(prod.stackName).toBe("Prod-Recipecatalog");
 
-    const app = new App({ context: NO_BUNDLING_CONTEXT });
-    const sandbox = new AppStage(app, "Sandbox-ci", {
-      stage: "dev",
-      env: TEST_ENV,
-    });
-    expect(sandbox.stack.stackName).toBe("Sandbox-ci-Recipecatalog");
+    expect(sandbox.stackName).toBe("Sandbox-ci-Recipecatalog");
   });
 });
 
 describe("stack outputs", () => {
-  it("exposes the API URL and the API key id (never the value)", () => {
+  it("exposes the API URLs: the stage URL and the custom domain URL", () => {
     dev.template.hasOutput("ApiUrl", {});
-    dev.template.hasOutput("ApiKeyId", {});
+    dev.template.hasOutput("ApiBaseUrl", { Value: "https://api.recipes-dev.philipdamra.dev/" });
+    prod.template.hasOutput("ApiBaseUrl", { Value: "https://api.recipes.philipdamra.dev/" });
+  });
+
+  it("falls back to the stage URL as the base URL of a sandbox", () => {
+    const outputs = sandbox.template.findOutputs("*") as Record<string, { Value?: unknown }>;
+    expect(outputs.ApiBaseUrl?.Value).toEqual(outputs.ApiUrl?.Value);
+  });
+
+  it("exposes what the web build needs: the user pool, its client, and the image host", () => {
+    dev.template.hasOutput("UserPoolId", {});
+    dev.template.hasOutput("UserPoolClientId", {});
+    dev.template.hasOutput("ImagesBaseUrl", {});
   });
 
   it("exposes the GraphQL endpoint and api id", () => {
@@ -571,23 +969,32 @@ describe("GraphQL API (AppSync lambdalith)", () => {
     }
   });
 
-  it("grants the lambdalith exactly the union of the six cores' actions", () => {
+  it("grants the lambdalith exactly the union of the six cores' admin-path actions", () => {
     const roleId = findFunctionRoleByEnvVars(dev.template, [
       "VECTOR_INDEX_NAME",
       "LIST_INDEX_NAME",
     ]);
+    expect(roleId).toBe(roleOf(dev.template, "AppSyncResolverFunction"));
     const actions = actionsOf(statementsForRole(dev.template, roleId));
-    const dynamoActions = actions.filter((action) => action.startsWith("dynamodb:")).sort();
+    const dynamoActions = [
+      ...new Set(actions.filter((action) => action.startsWith("dynamodb:"))),
+    ].sort();
     expect(dynamoActions).toEqual([
+      "dynamodb:BatchGetItem",
+      "dynamodb:BatchWriteItem",
       "dynamodb:DeleteItem",
       "dynamodb:GetItem",
       "dynamodb:PutItem",
       "dynamodb:Query",
       "dynamodb:SearchVectors",
+      "dynamodb:UpdateItem",
     ]);
     expect(actions.filter((action) => action.startsWith("bedrock:"))).toEqual([
       "bedrock:InvokeModel",
     ]);
     expect(actions).not.toContain("dynamodb:*");
+    // The curator path writes a recipe with no owner, so it never writes an
+    // owner pointer: PutItem covers the recipes table only.
+    expect(tablesFor("AppSyncResolverFunction", "dynamodb:PutItem")).toEqual(["recipes"]);
   });
 });

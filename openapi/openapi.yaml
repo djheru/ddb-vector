@@ -1,29 +1,46 @@
 openapi: 3.0.0
 info:
-  version: 1.0.0
+  version: 2.0.0
   title: Recipe API
-  description: Recipe CRUD API with semantic vector search powered by Amazon Bedrock
+  description: >-
+    Recipe catalog with semantic vector search powered by Amazon Bedrock, plus
+    recipe ownership, comments, ratings, and image uploads. Read operations are
+    public. Write operations need the Cognito ID token of a signed-in user in
+    the Authorization header.
 
 tags:
   - name: Recipe
     description: Recipe CRUD operations
   - name: Search
     description: Semantic search
-
-x-amazon-apigateway-api-key-source: HEADER
+  - name: Community
+    description: Comments and ratings
+  - name: Upload
+    description: Recipe image uploads
+  - name: Account
+    description: Data of the signed-in user
 
 x-amazon-apigateway-request-validators:
   Validate body, query string parameters, and headers:
     validateRequestParameters: true
     validateRequestBody: true
 
+# Every gateway-generated response carries the CORS header. The browser reads
+# the status and body of a 400, 401, 403, or 429 only when the header is there.
 x-amazon-apigateway-gateway-responses:
+  DEFAULT_4XX:
+    responseParameters:
+      gatewayresponse.header.Access-Control-Allow-Origin: "'*'"
   BAD_REQUEST_BODY:
     statusCode: 400
+    responseParameters:
+      gatewayresponse.header.Access-Control-Allow-Origin: "'*'"
     responseTemplates:
       application/json: '{ "message": "$context.error.validationErrorString" }'
   DEFAULT_5XX:
     statusCode: 500
+    responseParameters:
+      gatewayresponse.header.Access-Control-Allow-Origin: "'*'"
     responseTemplates:
       application/json: '{ "message": "Internal server error" }'
 
@@ -35,11 +52,9 @@ paths:
       description: >-
         Returns a cursor-paginated list of recipes ordered by name. Pass the
         nextCursor value from a response as the cursor parameter to fetch the
-        following page. Stored embedding vectors are never returned.
+        following page. Stored embedding vectors are never returned. Public.
       tags:
         - Recipe
-      security:
-        - ApiKeyAuth: []
       parameters:
         - name: pageSize
           in: query
@@ -66,8 +81,6 @@ paths:
                 $ref: '#/components/schemas/ListRecipesResponse'
         '400':
           $ref: '#/components/responses/badRequest'
-        '403':
-          $ref: '#/components/responses/forbidden'
         '500':
           $ref: '#/components/responses/unexpectedError'
       x-amazon-apigateway-request-validator: Validate body, query string parameters, and headers
@@ -79,11 +92,13 @@ paths:
     post:
       summary: Create a recipe
       operationId: createRecipe
-      description: Creates a new recipe and generates a vector embedding for semantic search.
+      description: >-
+        Creates a new recipe owned by the caller and generates a vector
+        embedding for semantic search.
       tags:
         - Recipe
       security:
-        - ApiKeyAuth: []
+        - CognitoAuth: []
       requestBody:
         required: true
         content:
@@ -141,8 +156,8 @@ paths:
               description: Delete the newly created recipe
         '400':
           $ref: '#/components/responses/badRequest'
-        '403':
-          $ref: '#/components/responses/forbidden'
+        '401':
+          $ref: '#/components/responses/unauthorized'
         '500':
           $ref: '#/components/responses/unexpectedError'
       x-amazon-apigateway-request-validator: Validate body, query string parameters, and headers
@@ -155,11 +170,9 @@ paths:
     get:
       summary: Get a recipe
       operationId: getRecipe
-      description: Retrieves a recipe by its ID. The stored embedding vector is never returned.
+      description: Retrieves a recipe by its ID. The stored embedding vector is never returned. Public.
       tags:
         - Recipe
-      security:
-        - ApiKeyAuth: []
       parameters:
         - $ref: '#/components/parameters/recipeId'
       responses:
@@ -171,8 +184,6 @@ paths:
                 $ref: '#/components/schemas/Recipe'
         '400':
           $ref: '#/components/responses/badRequest'
-        '403':
-          $ref: '#/components/responses/forbidden'
         '404':
           $ref: '#/components/responses/notFound'
         '500':
@@ -186,11 +197,14 @@ paths:
     put:
       summary: Update a recipe
       operationId: updateRecipe
-      description: Replaces an existing recipe and regenerates its vector embedding.
+      description: >-
+        Replaces the editable fields of a recipe and regenerates its vector
+        embedding. Only the owner can update a recipe. Ratings, owner, and
+        creation time are kept.
       tags:
         - Recipe
       security:
-        - ApiKeyAuth: []
+        - CognitoAuth: []
       parameters:
         - $ref: '#/components/parameters/recipeId'
       requestBody:
@@ -248,6 +262,8 @@ paths:
               description: Delete the updated recipe
         '400':
           $ref: '#/components/responses/badRequest'
+        '401':
+          $ref: '#/components/responses/unauthorized'
         '403':
           $ref: '#/components/responses/forbidden'
         '404':
@@ -263,11 +279,13 @@ paths:
     delete:
       summary: Delete a recipe
       operationId: deleteRecipe
-      description: Deletes a recipe by its ID.
+      description: >-
+        Deletes a recipe with its comments, ratings, and image. Only the owner
+        can delete a recipe.
       tags:
         - Recipe
       security:
-        - ApiKeyAuth: []
+        - CognitoAuth: []
       parameters:
         - $ref: '#/components/parameters/recipeId'
       responses:
@@ -279,6 +297,8 @@ paths:
                 $ref: '#/components/schemas/MessageResponse'
         '400':
           $ref: '#/components/responses/badRequest'
+        '401':
+          $ref: '#/components/responses/unauthorized'
         '403':
           $ref: '#/components/responses/forbidden'
         '404':
@@ -298,11 +318,9 @@ paths:
       description: >-
         Performs semantic vector search across all recipes using a
         natural-language query, optionally filtered by cuisine, prep time, cook
-        time, and servings via the vector index inline filters.
+        time, and servings via the vector index inline filters. Public.
       tags:
         - Search
-      security:
-        - ApiKeyAuth: []
       requestBody:
         required: true
         content:
@@ -322,8 +340,6 @@ paths:
                 $ref: '#/components/schemas/SearchResponse'
         '400':
           $ref: '#/components/responses/badRequest'
-        '403':
-          $ref: '#/components/responses/forbidden'
         '500':
           $ref: '#/components/responses/unexpectedError'
       x-amazon-apigateway-request-validator: Validate body, query string parameters, and headers
@@ -332,12 +348,298 @@ paths:
         httpMethod: POST
         type: aws_proxy
 
+  /recipes/{recipeId}/comments:
+    get:
+      summary: List the comments of a recipe
+      operationId: listComments
+      description: >-
+        Returns a cursor-paginated list of comments, newest first. Public. A
+        recipe that does not exist returns an empty list.
+      tags:
+        - Community
+      parameters:
+        - $ref: '#/components/parameters/recipeId'
+        - name: pageSize
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+          description: Number of items per page. Defaults to 20; values outside 1-50 are rejected.
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 2048
+          description: Opaque pagination cursor from a previous response.
+      responses:
+        '200':
+          description: One page of comments
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListCommentsResponse'
+        '400':
+          $ref: '#/components/responses/badRequest'
+        '500':
+          $ref: '#/components/responses/unexpectedError'
+      x-amazon-apigateway-request-validator: Validate body, query string parameters, and headers
+      x-amazon-apigateway-integration:
+        uri: 'arn:${Partition}:apigateway:${Region}:lambda:path/2015-03-31/functions/${ListCommentsFunctionArn}/invocations'
+        httpMethod: POST
+        type: aws_proxy
+
+    post:
+      summary: Add a comment to a recipe
+      operationId: createComment
+      description: Adds a comment written by the caller.
+      tags:
+        - Community
+      security:
+        - CognitoAuth: []
+      parameters:
+        - $ref: '#/components/parameters/recipeId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CommentInput'
+            example:
+              body: I added a pinch of smoked paprika. It worked well.
+      responses:
+        '201':
+          description: Comment created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Comment'
+        '400':
+          $ref: '#/components/responses/badRequest'
+        '401':
+          $ref: '#/components/responses/unauthorized'
+        '404':
+          $ref: '#/components/responses/notFound'
+        '500':
+          $ref: '#/components/responses/unexpectedError'
+      x-amazon-apigateway-request-validator: Validate body, query string parameters, and headers
+      x-amazon-apigateway-integration:
+        uri: 'arn:${Partition}:apigateway:${Region}:lambda:path/2015-03-31/functions/${CreateCommentFunctionArn}/invocations'
+        httpMethod: POST
+        type: aws_proxy
+
+  /recipes/{recipeId}/comments/{commentId}:
+    delete:
+      summary: Delete a comment
+      operationId: deleteComment
+      description: Deletes a comment. Only the author can delete a comment.
+      tags:
+        - Community
+      security:
+        - CognitoAuth: []
+      parameters:
+        - $ref: '#/components/parameters/recipeId'
+        - $ref: '#/components/parameters/commentId'
+      responses:
+        '200':
+          description: Comment deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '400':
+          $ref: '#/components/responses/badRequest'
+        '401':
+          $ref: '#/components/responses/unauthorized'
+        '403':
+          $ref: '#/components/responses/forbidden'
+        '404':
+          $ref: '#/components/responses/notFound'
+        '500':
+          $ref: '#/components/responses/unexpectedError'
+      x-amazon-apigateway-request-validator: Validate body, query string parameters, and headers
+      x-amazon-apigateway-integration:
+        uri: 'arn:${Partition}:apigateway:${Region}:lambda:path/2015-03-31/functions/${DeleteCommentFunctionArn}/invocations'
+        httpMethod: POST
+        type: aws_proxy
+
+  /recipes/{recipeId}/rating:
+    get:
+      summary: Get the caller's rating of a recipe
+      operationId: getMyRating
+      description: >-
+        Returns the rating that the caller gave to the recipe. The rating field
+        is absent when the caller has not rated the recipe.
+      tags:
+        - Community
+      security:
+        - CognitoAuth: []
+      parameters:
+        - $ref: '#/components/parameters/recipeId'
+      responses:
+        '200':
+          description: The caller's rating
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MyRatingResponse'
+        '400':
+          $ref: '#/components/responses/badRequest'
+        '401':
+          $ref: '#/components/responses/unauthorized'
+        '500':
+          $ref: '#/components/responses/unexpectedError'
+      x-amazon-apigateway-request-validator: Validate body, query string parameters, and headers
+      x-amazon-apigateway-integration:
+        uri: 'arn:${Partition}:apigateway:${Region}:lambda:path/2015-03-31/functions/${GetRatingFunctionArn}/invocations'
+        httpMethod: POST
+        type: aws_proxy
+
+    put:
+      summary: Rate a recipe
+      operationId: rateRecipe
+      description: >-
+        Sets the caller's rating of the recipe from 1 to 5 stars. A second call
+        replaces the first rating. The response carries the new aggregate.
+      tags:
+        - Community
+      security:
+        - CognitoAuth: []
+      parameters:
+        - $ref: '#/components/parameters/recipeId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RatingInput'
+            example:
+              rating: 5
+      responses:
+        '200':
+          description: Rating stored
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RatingResponse'
+        '400':
+          $ref: '#/components/responses/badRequest'
+        '401':
+          $ref: '#/components/responses/unauthorized'
+        '404':
+          $ref: '#/components/responses/notFound'
+        '500':
+          $ref: '#/components/responses/unexpectedError'
+      x-amazon-apigateway-request-validator: Validate body, query string parameters, and headers
+      x-amazon-apigateway-integration:
+        uri: 'arn:${Partition}:apigateway:${Region}:lambda:path/2015-03-31/functions/${PutRatingFunctionArn}/invocations'
+        httpMethod: POST
+        type: aws_proxy
+
+  /uploads:
+    post:
+      summary: Request an image upload
+      operationId: createUpload
+      description: >-
+        Returns a presigned S3 POST for one recipe image. Send a
+        multipart/form-data POST to uploadUrl with every entry of fields first
+        and the file last, in a form field named file. Then send the returned
+        imageKey in a recipe create or update request. The file must have the
+        requested content type and must not exceed maxBytes.
+      tags:
+        - Upload
+      security:
+        - CognitoAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UploadInput'
+            example:
+              contentType: image/jpeg
+      responses:
+        '201':
+          description: Upload ticket created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadTicket'
+        '400':
+          $ref: '#/components/responses/badRequest'
+        '401':
+          $ref: '#/components/responses/unauthorized'
+        '500':
+          $ref: '#/components/responses/unexpectedError'
+      x-amazon-apigateway-request-validator: Validate body, query string parameters, and headers
+      x-amazon-apigateway-integration:
+        uri: 'arn:${Partition}:apigateway:${Region}:lambda:path/2015-03-31/functions/${CreateUploadFunctionArn}/invocations'
+        httpMethod: POST
+        type: aws_proxy
+
+  /me/recipes:
+    get:
+      summary: List the caller's recipes
+      operationId: listMyRecipes
+      description: Returns a cursor-paginated list of the recipes that the caller owns, newest first.
+      tags:
+        - Account
+      security:
+        - CognitoAuth: []
+      parameters:
+        - name: pageSize
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+          description: Number of items per page. Defaults to 20; values outside 1-50 are rejected.
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 2048
+          description: Opaque pagination cursor from a previous response.
+      responses:
+        '200':
+          description: One page of the caller's recipes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListRecipesResponse'
+        '400':
+          $ref: '#/components/responses/badRequest'
+        '401':
+          $ref: '#/components/responses/unauthorized'
+        '500':
+          $ref: '#/components/responses/unexpectedError'
+      x-amazon-apigateway-request-validator: Validate body, query string parameters, and headers
+      x-amazon-apigateway-integration:
+        uri: 'arn:${Partition}:apigateway:${Region}:lambda:path/2015-03-31/functions/${ListMyRecipesFunctionArn}/invocations'
+        httpMethod: POST
+        type: aws_proxy
+
 components:
   securitySchemes:
-    ApiKeyAuth:
+    # API Gateway reads the token from the Authorization header and checks it
+    # against the user pool. The client sends the Cognito ID token, not the
+    # access token: the handlers read the sub and name claims from it.
+    CognitoAuth:
       type: apiKey
       in: header
-      name: x-api-key
+      name: Authorization
+      description: Cognito ID token (JWT) of a signed-in user
+      x-amazon-apigateway-authtype: cognito_user_pools
+      x-amazon-apigateway-authorizer:
+        type: cognito_user_pools
+        providerARNs:
+          - ${UserPoolArn}
 
   parameters:
     recipeId:
@@ -349,6 +651,15 @@ components:
         format: uuid
       description: Unique recipe identifier
       example: 550e8400-e29b-41d4-a716-446655440000
+    commentId:
+      name: commentId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Unique comment identifier
+      example: 0193b3c4-5d6e-7f80-9a1b-2c3d4e5f6071
 
   schemas:
     Ingredient:
@@ -429,6 +740,14 @@ components:
             maxLength: 1000
           minItems: 1
           maxItems: 50
+        imageKey:
+          type: string
+          maxLength: 200
+          pattern: '^uploads/[A-Za-z0-9-]{1,64}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(jpg|png|webp)$'
+          description: >-
+            Key of an uploaded image, as returned by POST /uploads. The key
+            must belong to the caller. Leave it out to store a recipe with no
+            image.
 
     # Spelled out rather than composed with allOf: RecipeInput sets
     # additionalProperties false, which would make any object carrying recipeId
@@ -442,6 +761,7 @@ components:
         - description
         - ingredients
         - steps
+        - ratingCount
       properties:
         recipeId:
           type: string
@@ -493,6 +813,33 @@ components:
             maxLength: 1000
           minItems: 1
           maxItems: 50
+        imageKey:
+          type: string
+          description: Key of the recipe image. Absent when the recipe has no image.
+        imageUrl:
+          type: string
+          description: Public URL of the recipe image. Absent when the recipe has no image.
+        ownerId:
+          type: string
+          description: User id of the owner. Absent on a recipe that a curator created.
+        ownerName:
+          type: string
+          description: Display name of the owner. Absent on a recipe that a curator created.
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        ratingCount:
+          type: integer
+          minimum: 0
+          description: Number of ratings.
+        ratingAverage:
+          type: number
+          minimum: 1
+          maximum: 5
+          description: Mean rating. Absent when ratingCount is 0.
 
     CreateRecipeResponse:
       type: object
@@ -607,6 +954,7 @@ components:
       required:
         - recipeId
         - name
+        - ratingCount
         - similarity
         - distance
       properties:
@@ -629,6 +977,19 @@ components:
           type: number
         servings:
           type: number
+        imageKey:
+          type: string
+        imageUrl:
+          type: string
+        ownerName:
+          type: string
+        ratingCount:
+          type: integer
+          minimum: 0
+        ratingAverage:
+          type: number
+          minimum: 1
+          maximum: 5
         similarity:
           type: number
           minimum: -1
@@ -690,6 +1051,150 @@ components:
           type: string
           description: Present when more recipes exist; pass it back as cursor to fetch the next page.
 
+    CommentInput:
+      type: object
+      additionalProperties: false
+      required:
+        - body
+      properties:
+        body:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: Comment text. Text that is only white space is rejected.
+
+    Comment:
+      type: object
+      additionalProperties: false
+      required:
+        - commentId
+        - recipeId
+        - authorId
+        - authorName
+        - body
+        - createdAt
+      properties:
+        commentId:
+          type: string
+          format: uuid
+        recipeId:
+          type: string
+          format: uuid
+        authorId:
+          type: string
+        authorName:
+          type: string
+        body:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+
+    ListCommentsResponse:
+      type: object
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Comment'
+        nextCursor:
+          type: string
+          description: Present when more comments exist; pass it back as cursor to fetch the next page.
+
+    RatingInput:
+      type: object
+      additionalProperties: false
+      required:
+        - rating
+      properties:
+        rating:
+          type: integer
+          minimum: 1
+          maximum: 5
+
+    RatingResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - recipeId
+        - rating
+        - ratingCount
+        - ratingAverage
+      properties:
+        recipeId:
+          type: string
+          format: uuid
+        rating:
+          type: integer
+          minimum: 1
+          maximum: 5
+          description: The caller's rating.
+        ratingCount:
+          type: integer
+          minimum: 1
+        ratingAverage:
+          type: number
+          minimum: 1
+          maximum: 5
+
+    MyRatingResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - recipeId
+      properties:
+        recipeId:
+          type: string
+          format: uuid
+        rating:
+          type: integer
+          minimum: 1
+          maximum: 5
+          description: Absent when the caller has not rated the recipe.
+
+    UploadInput:
+      type: object
+      additionalProperties: false
+      required:
+        - contentType
+      properties:
+        contentType:
+          type: string
+          enum:
+            - image/jpeg
+            - image/png
+            - image/webp
+
+    UploadTicket:
+      type: object
+      additionalProperties: false
+      required:
+        - imageKey
+        - uploadUrl
+        - fields
+        - maxBytes
+        - expiresInSeconds
+      properties:
+        imageKey:
+          type: string
+          description: Send this value as imageKey in a recipe create or update request.
+        uploadUrl:
+          type: string
+          description: Target of the multipart/form-data POST.
+        fields:
+          type: object
+          additionalProperties:
+            type: string
+          description: Form fields that must come before the file field.
+        maxBytes:
+          type: integer
+          description: Largest file size that the upload accepts.
+        expiresInSeconds:
+          type: integer
+          description: Lifetime of the upload ticket.
+
     ErrorResponse:
       type: object
       required:
@@ -716,12 +1221,21 @@ components:
               - $ref: '#/components/schemas/GatewayErrorResponse'
               - $ref: '#/components/schemas/ErrorResponse'
 
-    forbidden:
-      description: Missing or invalid API key
+    unauthorized:
+      description: Missing, invalid, or expired ID token
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/GatewayErrorResponse'
+            oneOf:
+              - $ref: '#/components/schemas/GatewayErrorResponse'
+              - $ref: '#/components/schemas/ErrorResponse'
+
+    forbidden:
+      description: The caller does not own the resource
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
 
     notFound:
       description: Resource not found

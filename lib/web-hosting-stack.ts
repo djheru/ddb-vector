@@ -1,0 +1,169 @@
+import type { StackProps } from "aws-cdk-lib";
+import { CfnOutput, Stack, Stage, Tags } from "aws-cdk-lib";
+import { CfnApp, CfnBranch, CfnDomain } from "aws-cdk-lib/aws-amplify";
+import type { Construct } from "constructs";
+import { dump } from "js-yaml";
+import { ENVIRONMENT_TAG, WEB_BRANCH_NAME, apiDomainNameOf } from "./stage-config";
+import type { SiteDomain, StageName } from "./stage-config";
+
+export interface WebHostingStackProps extends StackProps {
+  readonly stage: StageName;
+  /** The site domain. A stage with no domain serves the generated Amplify address. */
+  readonly domain?: SiteDomain;
+}
+
+/**
+ * A request for a path with no file extension is a client-side route, so the
+ * answer is index.html with status 200. A path with one of these extensions is
+ * a real file. Amplify writes a regular expression source between `</` and `/>`.
+ */
+const STATIC_FILE_EXTENSIONS = [
+  "css",
+  "gif",
+  "ico",
+  "jpg",
+  "jpeg",
+  "js",
+  "json",
+  "map",
+  "png",
+  "svg",
+  "txt",
+  "webmanifest",
+  "webp",
+  "woff",
+  "woff2",
+  "xml",
+];
+const SPA_REWRITE_SOURCE = `</^[^.]+$|\\.(?!(${STATIC_FILE_EXTENSIONS.join("|")})$)([^.]+$)/>`;
+
+const ONE_YEAR_SECONDS = 31_536_000;
+
+interface HeaderRule {
+  pattern: string;
+  headers: { key: string; value: string }[];
+}
+
+/**
+ * The Content-Security-Policy of the site. The page loads code, styles, and
+ * fonts from its own origin only. It connects to the API of its stage, to
+ * Cognito for sign-in, and to S3 for a presigned image upload. Recipe images
+ * come from the CloudFront distribution of the API stack.
+ */
+const contentSecurityPolicy = (apiOrigin: string, region: string): string =>
+  [
+    "default-src 'self'",
+    "script-src 'self'",
+    // React writes inline style attributes (for example, an image focal point).
+    "style-src 'self' 'unsafe-inline'",
+    "font-src 'self' data:",
+    "img-src 'self' data: blob: https://*.cloudfront.net",
+    `connect-src 'self' ${apiOrigin} https://cognito-idp.${region}.amazonaws.com https://*.s3.${region}.amazonaws.com https://*.s3.amazonaws.com`,
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+  ].join("; ");
+
+const customHeaders = (apiOrigin: string, region: string): string => {
+  const rules: HeaderRule[] = [
+    {
+      pattern: "**",
+      headers: [
+        {
+          key: "Strict-Transport-Security",
+          value: `max-age=${ONE_YEAR_SECONDS}; includeSubDomains`,
+        },
+        { key: "X-Content-Type-Options", value: "nosniff" },
+        { key: "X-Frame-Options", value: "DENY" },
+        { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+        { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
+        { key: "Content-Security-Policy", value: contentSecurityPolicy(apiOrigin, region) },
+      ],
+    },
+    {
+      // Vite puts a content hash in each asset file name, so a browser can
+      // keep an asset for a year. Every other file keeps the Amplify default
+      // (max-age=0): the browser checks index.html again on each visit.
+      pattern: "/assets/*",
+      headers: [
+        { key: "Cache-Control", value: `public, max-age=${ONE_YEAR_SECONDS}, immutable` },
+      ],
+    },
+  ];
+  return dump({ customHeaders: rules }, { lineWidth: -1 });
+};
+
+/**
+ * Amplify Hosting for the web application in `web/`. The app has no
+ * repository connection. The pipeline builds the site with the outputs of the
+ * API stack and uploads the build as a manual deployment, so the site of a
+ * stage always matches the API of that stage.
+ *
+ * The stack holds no build and no secret. It stands apart from the API stack:
+ * a change here cannot roll back the API.
+ */
+export class WebHostingStack extends Stack {
+  readonly webAppId: CfnOutput;
+  /** The generated Amplify address of the branch. It works without a domain. */
+  readonly webDefaultUrl: CfnOutput;
+  /** The address for people: the custom domain when the stage has one. */
+  readonly webUrl: CfnOutput;
+
+  constructor(scope: Construct, id: string, props: WebHostingStackProps) {
+    super(scope, id, props);
+
+    // "Dev", "Prod", or "Sandbox-<name>".
+    const environmentName = Stage.of(this)?.stageName || this.stackName;
+    const apiOrigin = props.domain
+      ? `https://${apiDomainNameOf(props.domain)}`
+      : `https://*.execute-api.${this.region}.amazonaws.com`;
+
+    const app = new CfnApp(this, "WebApp", {
+      name: `${environmentName}-recipecatalog-web`,
+      description: `Recipe catalog web application (${environmentName})`,
+      platform: "WEB",
+      customRules: [{ source: SPA_REWRITE_SOURCE, target: "/index.html", status: "200" }],
+      customHeaders: customHeaders(apiOrigin, this.region),
+    });
+
+    const branch = new CfnBranch(this, "MainBranch", {
+      appId: app.attrAppId,
+      branchName: WEB_BRANCH_NAME,
+      stage: props.stage === "prod" ? "PRODUCTION" : "DEVELOPMENT",
+      // No repository: only a manual deployment changes the site.
+      enableAutoBuild: false,
+    });
+
+    // The pipeline role can start a deployment only on a branch with the tag
+    // of its own stage. The app carries the tag too, for the same condition.
+    Tags.of(this).add(ENVIRONMENT_TAG, environmentName);
+
+    const defaultUrl = `https://${branch.attrBranchName}.${app.attrDefaultDomain}`;
+
+    if (props.domain) {
+      // The hosted zone is in this account, so Amplify writes the certificate
+      // validation record and the alias record into it.
+      new CfnDomain(this, "SiteDomain", {
+        appId: app.attrAppId,
+        domainName: props.domain.domainName,
+        enableAutoSubDomain: false,
+        // An empty prefix maps the domain itself (the apex of the zone).
+        subDomainSettings: [{ prefix: "", branchName: branch.attrBranchName }],
+      });
+    }
+
+    this.webAppId = new CfnOutput(this, "WebAppId", {
+      value: app.attrAppId,
+      description: "Amplify app id; the pipeline deploys the web build to its main branch",
+    });
+    this.webDefaultUrl = new CfnOutput(this, "WebDefaultUrl", {
+      value: defaultUrl,
+      description: "Generated Amplify address of the site",
+    });
+    this.webUrl = new CfnOutput(this, "WebUrl", {
+      value: props.domain ? `https://${props.domain.domainName}` : defaultUrl,
+      description: "Address of the site for people (the custom domain when there is one)",
+    });
+  }
+}

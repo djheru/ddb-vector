@@ -1,0 +1,24 @@
+meta {
+  name: Rate Recipe
+  type: http
+  seq: 10
+}
+
+put {
+  url: {{baseUrl}}/recipes/{{recipeId}}/rating
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "rating": 4
+  }
+}
+
+assert {
+  res.status: eq 200
+  res.body.rating: eq 4
+  res.body.ratingCount: eq 1
+  res.body.ratingAverage: eq 4
+}

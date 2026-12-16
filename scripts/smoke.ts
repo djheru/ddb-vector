@@ -4,8 +4,17 @@
  * construct has already blocked the deployment until the index was ACTIVE, so
  * there are no waits, sleeps, or readiness retries here by design.
  *
- * Usage: API_URL=https://... API_KEY=... GRAPHQL_URL=https://... \
- *        GRAPHQL_API_KEY=... npx tsx scripts/smoke.ts
+ * The REST API accepts a write only from a signed-in user, so the script needs
+ * the ID tokens of two users (ID_TOKEN and ID_TOKEN_OTHER). The wrapper
+ * scripts/with-test-users.ts creates the users, sets both variables, and
+ * deletes the users at the end:
+ *
+ *   API_URL=https://... GRAPHQL_URL=https://... GRAPHQL_API_KEY=... \
+ *   USER_POOL_ID=... USER_POOL_CLIENT_ID=... \
+ *     npx tsx scripts/with-test-users.ts 'npx tsx scripts/smoke.ts'
+ *
+ * API_BASE_URL is optional: the custom domain of the stage. When it differs
+ * from API_URL, the script also checks that the API answers there.
  */
 import { randomUUID } from "node:crypto";
 import type { RecipeInput } from "../functions/shared/types";
@@ -29,10 +38,33 @@ const requireEnv = (name: string): string => {
   return value;
 };
 
-const apiUrl = requireEnv("API_URL").replace(/\/$/, "");
-const apiKey = requireEnv("API_KEY");
+const withoutTrailingSlash = (url: string): string => url.replace(/\/$/, "");
+
+const apiUrl = withoutTrailingSlash(requireEnv("API_URL"));
+const apiBaseUrl = withoutTrailingSlash(process.env.API_BASE_URL ?? apiUrl);
 const graphqlUrl = requireEnv("GRAPHQL_URL");
 const graphqlApiKey = requireEnv("GRAPHQL_API_KEY");
+/** The owner of the smoke recipe. */
+const ownerToken = requireEnv("ID_TOKEN");
+/** A second signed-in user, who owns nothing. */
+const guestToken = requireEnv("ID_TOKEN_OTHER");
+
+const HTTP_OK = 200;
+const HTTP_CREATED = 201;
+const HTTP_NO_CONTENT = 204;
+const HTTP_BAD_REQUEST = 400;
+const HTTP_UNAUTHORIZED = 401;
+const HTTP_FORBIDDEN = 403;
+const HTTP_NOT_FOUND = 404;
+// A new DNS record and a new regional domain name are not usable at once, and
+// CloudFormation cannot wait on either. The custom-domain check retries for
+// about two minutes. No other check in this script waits.
+const DOMAIN_ATTEMPTS = 24;
+const DOMAIN_RETRY_MS = 5000;
+/** A 1x1 PNG: the smallest real image that the upload check can send. */
+const TINY_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+const SITE_ORIGIN = "https://smoke.example.com";
 
 // Matches the search function's default SIMILARITY_THRESHOLD.
 const SIMILARITY_THRESHOLD = 0.15;
@@ -50,12 +82,26 @@ const check = (condition: boolean, label: string): void => {
 interface ApiResult {
   status: number;
   body: Record<string, unknown>;
+  /** The value of Access-Control-Allow-Origin, which a browser needs on every answer. */
+  allowOrigin: string | null;
 }
 
-const request = async (method: string, path: string, payload?: unknown): Promise<ApiResult> => {
+/**
+ * One REST request. A request with no token is what an anonymous visitor
+ * sends: every read in this script goes out that way on purpose.
+ */
+const request = async (
+  method: string,
+  path: string,
+  payload?: unknown,
+  token?: string,
+): Promise<ApiResult> => {
   const response = await fetch(`${apiUrl}${path}`, {
     method,
-    headers: { "Content-Type": "application/json", "x-api-key": apiKey },
+    headers: {
+      "Content-Type": "application/json",
+      ...(token !== undefined && { Authorization: token }),
+    },
     ...(payload !== undefined && { body: JSON.stringify(payload) }),
   });
   const text = await response.text();
@@ -65,8 +111,15 @@ const request = async (method: string, path: string, payload?: unknown): Promise
   } catch {
     body = { raw: text };
   }
-  return { status: response.status, body };
+  return {
+    status: response.status,
+    body,
+    allowOrigin: response.headers.get("access-control-allow-origin"),
+  };
 };
+
+const sleep = (milliseconds: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, milliseconds));
 
 const CUISINE_CONFLICT_MESSAGE = "Use only one of cuisine, cuisines, excludeCuisines";
 
@@ -274,6 +327,22 @@ const graphqlChecks = async (): Promise<void> => {
     const updateAck = updated.data.updateRecipe as { message?: string } | null | undefined;
     check(updateAck?.message === "Recipe updated", "graphql update acknowledges");
 
+    // 6a. The GraphQL transport is the curator path: its API key is not a
+    //     user, so the recipe has no owner. A signed-in user cannot change or
+    //     delete it through REST.
+    const curated = await request("GET", `/recipes/${recipeId}`);
+    check(!("ownerId" in curated.body), "a recipe created through graphql has no owner");
+    const foreignUpdate = await request("PUT", `/recipes/${recipeId}`, smokeRecipe, ownerToken);
+    check(
+      foreignUpdate.status === HTTP_FORBIDDEN,
+      `rest update of an ownerless recipe returns 403 (got ${foreignUpdate.status})`,
+    );
+    const foreignDelete = await request("DELETE", `/recipes/${recipeId}`, undefined, ownerToken);
+    check(
+      foreignDelete.status === HTTP_FORBIDDEN,
+      `rest delete of an ownerless recipe returns 403 (got ${foreignDelete.status})`,
+    );
+
     // 7. Typed error contract: a missing recipe surfaces as NotFoundError in
     //    the errors array (HTTP status stays 200 in GraphQL).
     const ghost = await graphql(GET_RECIPE_QUERY, { recipeId: randomUUID() });
@@ -307,40 +376,374 @@ const graphqlChecks = async (): Promise<void> => {
   }
 };
 
+interface RatingBody {
+  rating?: number;
+  ratingCount?: number;
+  ratingAverage?: number;
+}
+
+/** Protected routes reject a request with no token before any function runs. */
+const anonymousWriteChecks = async (recipeId: string): Promise<void> => {
+  const attempts: { label: string; method: string; path: string; payload?: unknown }[] = [
+    { label: "create recipe", method: "POST", path: "/recipes", payload: smokeRecipe },
+    { label: "update recipe", method: "PUT", path: `/recipes/${recipeId}`, payload: smokeRecipe },
+    { label: "delete recipe", method: "DELETE", path: `/recipes/${recipeId}` },
+    {
+      label: "create comment",
+      method: "POST",
+      path: `/recipes/${recipeId}/comments`,
+      payload: { body: "anonymous" },
+    },
+    {
+      label: "delete comment",
+      method: "DELETE",
+      path: `/recipes/${recipeId}/comments/${randomUUID()}`,
+    },
+    { label: "read own rating", method: "GET", path: `/recipes/${recipeId}/rating` },
+    { label: "rate", method: "PUT", path: `/recipes/${recipeId}/rating`, payload: { rating: 5 } },
+    {
+      label: "create upload",
+      method: "POST",
+      path: "/uploads",
+      payload: { contentType: "image/png" },
+    },
+    { label: "list own recipes", method: "GET", path: "/me/recipes" },
+  ];
+  const responses = await Promise.all(
+    attempts.map(async (attempt) => ({
+      attempt,
+      response: await request(attempt.method, attempt.path, attempt.payload),
+    })),
+  );
+  for (const { attempt, response } of responses) {
+    check(
+      response.status === HTTP_UNAUTHORIZED,
+      `${attempt.label} with no token returns 401 (got ${response.status})`,
+    );
+    // Without the header a browser hides the 401 from the web application.
+    check(response.allowOrigin === "*", `${attempt.label}: the 401 carries the CORS header`);
+  }
+};
+
+/** What a browser does before a cross-origin write, and what it needs back. */
+const corsChecks = async (recipeId: string): Promise<void> => {
+  const preflight = await fetch(`${apiUrl}/recipes/${recipeId}`, {
+    method: "OPTIONS",
+    headers: {
+      Origin: SITE_ORIGIN,
+      "Access-Control-Request-Method": "PUT",
+      "Access-Control-Request-Headers": "authorization,content-type",
+    },
+  });
+  await preflight.text();
+  check(
+    preflight.status === HTTP_NO_CONTENT,
+    `preflight returns 204 with no token (got ${preflight.status})`,
+  );
+  check(
+    preflight.headers.get("access-control-allow-origin") === "*",
+    "preflight allows every origin",
+  );
+  const allowedMethods = preflight.headers.get("access-control-allow-methods") ?? "";
+  check(
+    ["GET", "PUT", "DELETE"].every((method) => allowedMethods.includes(method)),
+    `preflight allows the methods of the path (got ${allowedMethods})`,
+  );
+  const allowedHeaders = (preflight.headers.get("access-control-allow-headers") ?? "").toLowerCase();
+  check(
+    allowedHeaders.includes("authorization") && allowedHeaders.includes("content-type"),
+    `preflight allows the Authorization and Content-Type headers (got ${allowedHeaders})`,
+  );
+};
+
+/** Comments: anyone reads, a signed-in user writes, only the author deletes. */
+const commentChecks = async (recipeId: string): Promise<void> => {
+  const posted = await request(
+    "POST",
+    `/recipes/${recipeId}/comments`,
+    { body: "  Made it on a cold night. The chipotle is just right.  " },
+    guestToken,
+  );
+  check(posted.status === HTTP_CREATED, `create comment returns 201 (got ${posted.status})`);
+  const commentId = posted.body.commentId as string | undefined;
+  check(typeof commentId === "string", "create comment returns a commentId");
+  check(
+    posted.body.body === "Made it on a cold night. The chipotle is just right.",
+    "the stored comment has no surrounding spaces",
+  );
+  check(posted.body.authorName === "CI Guest", "the comment carries the name of its author");
+  if (!commentId) return;
+
+  const listed = await request("GET", `/recipes/${recipeId}/comments`);
+  check(listed.status === HTTP_OK, `list comments returns 200 with no token (got ${listed.status})`);
+  const comments = (listed.body.items ?? []) as { commentId?: string }[];
+  check(
+    comments.some((comment) => comment.commentId === commentId),
+    "the comment list has the new comment",
+  );
+
+  const tooLong = await request(
+    "POST",
+    `/recipes/${recipeId}/comments`,
+    { body: "x".repeat(2001) },
+    guestToken,
+  );
+  check(
+    tooLong.status === HTTP_BAD_REQUEST,
+    `a comment over 2000 characters returns 400 (got ${tooLong.status})`,
+  );
+
+  const orphan = await request(
+    "POST",
+    `/recipes/${randomUUID()}/comments`,
+    { body: "A comment on nothing" },
+    guestToken,
+  );
+  check(
+    orphan.status === HTTP_NOT_FOUND,
+    `a comment on a missing recipe returns 404 (got ${orphan.status})`,
+  );
+
+  // The recipe owner is not the author of this comment.
+  const foreign = await request(
+    "DELETE",
+    `/recipes/${recipeId}/comments/${commentId}`,
+    undefined,
+    ownerToken,
+  );
+  check(
+    foreign.status === HTTP_FORBIDDEN,
+    `delete of another user's comment returns 403 (got ${foreign.status})`,
+  );
+  const removed = await request(
+    "DELETE",
+    `/recipes/${recipeId}/comments/${commentId}`,
+    undefined,
+    guestToken,
+  );
+  check(removed.status === HTTP_OK, `the author deletes the comment (got ${removed.status})`);
+  const again = await request(
+    "DELETE",
+    `/recipes/${recipeId}/comments/${commentId}`,
+    undefined,
+    guestToken,
+  );
+  check(
+    again.status === HTTP_NOT_FOUND,
+    `delete of a deleted comment returns 404 (got ${again.status})`,
+  );
+};
+
+/** Ratings: one per user and recipe; a new value replaces the old one. */
+const ratingChecks = async (recipeId: string): Promise<void> => {
+  const rate = async (rating: number, token: string): Promise<RatingBody & { status: number }> => {
+    const response = await request("PUT", `/recipes/${recipeId}/rating`, { rating }, token);
+    return { status: response.status, ...(response.body as RatingBody) };
+  };
+
+  const none = await request("GET", `/recipes/${recipeId}/rating`, undefined, guestToken);
+  check(none.status === HTTP_OK, `own rating returns 200 before a rating (got ${none.status})`);
+  check(!("rating" in none.body), "own rating is absent before a rating");
+
+  const first = await rate(5, guestToken);
+  check(first.status === HTTP_OK, `rate returns 200 (got ${first.status})`);
+  check(
+    first.ratingCount === 1 && first.ratingAverage === 5,
+    `first rating gives count 1 and average 5 (got ${first.ratingCount}, ${first.ratingAverage})`,
+  );
+
+  // The sums are sequential on purpose: each answer reports the new totals.
+  const second = await rate(2, ownerToken);
+  check(
+    second.ratingCount === 2 && second.ratingAverage === 3.5,
+    `a second user gives count 2 and average 3.5 (got ${second.ratingCount}, ${second.ratingAverage})`,
+  );
+
+  const changed = await rate(3, guestToken);
+  check(
+    changed.ratingCount === 2 && changed.ratingAverage === 2.5,
+    `a changed rating keeps count 2 and gives average 2.5 (got ${changed.ratingCount}, ${changed.ratingAverage})`,
+  );
+
+  const mine = await request("GET", `/recipes/${recipeId}/rating`, undefined, guestToken);
+  check(mine.body.rating === 3, `own rating returns the last value (got ${String(mine.body.rating)})`);
+
+  const outOfRange = await request("PUT", `/recipes/${recipeId}/rating`, { rating: 6 }, guestToken);
+  check(
+    outOfRange.status === HTTP_BAD_REQUEST,
+    `a rating of 6 returns 400 (got ${outOfRange.status})`,
+  );
+
+  const ghost = await request("PUT", `/recipes/${randomUUID()}/rating`, { rating: 4 }, guestToken);
+  check(
+    ghost.status === HTTP_NOT_FOUND,
+    `a rating on a missing recipe returns 404 (got ${ghost.status})`,
+  );
+
+  // The recipe read is consistent, so an anonymous reader sees the same totals.
+  const recipe = await request("GET", `/recipes/${recipeId}`);
+  check(
+    recipe.body.ratingCount === 2 && recipe.body.ratingAverage === 2.5,
+    `the recipe shows count 2 and average 2.5 to an anonymous reader (got ${String(recipe.body.ratingCount)}, ${String(recipe.body.ratingAverage)})`,
+  );
+};
+
+/** Image upload: a ticket from the API, the file to S3, the key on the recipe. */
+const uploadChecks = async (recipeId: string): Promise<void> => {
+  const ticket = await request("POST", "/uploads", { contentType: "image/png" }, ownerToken);
+  check(ticket.status === HTTP_CREATED, `create upload returns 201 (got ${ticket.status})`);
+  const imageKey = ticket.body.imageKey as string | undefined;
+  const uploadUrl = ticket.body.uploadUrl as string | undefined;
+  const fields = (ticket.body.fields ?? {}) as Record<string, string>;
+  check(
+    typeof imageKey === "string" && /^uploads\/[^/]+\/[0-9a-f-]{36}\.png$/.test(imageKey),
+    "the upload key is in the folder of the caller",
+  );
+  if (!imageKey || !uploadUrl) return;
+
+  const unsupported = await request("POST", "/uploads", { contentType: "image/gif" }, ownerToken);
+  check(
+    unsupported.status === HTTP_BAD_REQUEST,
+    `an unsupported image type returns 400 (got ${unsupported.status})`,
+  );
+
+  // S3 reads the policy fields first. The file is the last field.
+  const png = Buffer.from(TINY_PNG_BASE64, "base64");
+  const form = new FormData();
+  for (const [name, value] of Object.entries(fields)) form.append(name, value);
+  form.append("file", new Blob([png], { type: "image/png" }), "smoke.png");
+  const upload = await fetch(uploadUrl, {
+    method: "POST",
+    body: form,
+    headers: { Origin: SITE_ORIGIN },
+  });
+  await upload.text();
+  check(upload.status === HTTP_NO_CONTENT, `S3 accepts the upload (got ${upload.status})`);
+  check(
+    upload.headers.get("access-control-allow-origin") === "*",
+    "S3 answers the upload with the CORS header",
+  );
+
+  // The signed policy fixes the content type: the same ticket cannot carry HTML.
+  const wrongType = new FormData();
+  for (const [name, value] of Object.entries(fields)) {
+    wrongType.append(name, name === "Content-Type" ? "text/html" : value);
+  }
+  wrongType.append("file", new Blob(["<script></script>"], { type: "text/html" }), "smoke.html");
+  const rejected = await fetch(uploadUrl, { method: "POST", body: wrongType });
+  await rejected.text();
+  check(
+    rejected.status === HTTP_FORBIDDEN,
+    `S3 rejects a different content type on the same ticket (got ${rejected.status})`,
+  );
+
+  // Another user's key is refused: a recipe can use only its owner's uploads.
+  const stolen = await request(
+    "PUT",
+    `/recipes/${recipeId}`,
+    { ...smokeRecipe, imageKey: `uploads/${randomUUID()}/${randomUUID()}.png` },
+    ownerToken,
+  );
+  check(
+    stolen.status === HTTP_BAD_REQUEST,
+    `an image key from another folder returns 400 (got ${stolen.status})`,
+  );
+
+  const attached = await request(
+    "PUT",
+    `/recipes/${recipeId}`,
+    { ...smokeRecipe, imageKey },
+    ownerToken,
+  );
+  check(attached.status === HTTP_OK, `update with an image key returns 200 (got ${attached.status})`);
+
+  const withImage = await request("GET", `/recipes/${recipeId}`);
+  const imageUrl = withImage.body.imageUrl as string | undefined;
+  check(withImage.body.imageKey === imageKey, "get returns the image key");
+  check(
+    typeof imageUrl === "string" && imageUrl.startsWith("https://") && imageUrl.endsWith(imageKey),
+    "get returns an https image URL that ends with the key",
+  );
+  if (!imageUrl) return;
+
+  const image = await fetch(imageUrl);
+  const bytes = Buffer.from(await image.arrayBuffer());
+  check(image.status === HTTP_OK, `the image URL serves the image (got ${image.status})`);
+  check(image.headers.get("content-type") === "image/png", "the image is served as image/png");
+  check(bytes.equals(png), "the served image is the uploaded file");
+
+  // The bucket itself stays private: only the distribution can read it.
+  const direct = await fetch(`${uploadUrl.replace(/\/$/, "")}/${imageKey}`);
+  await direct.text();
+  check(
+    direct.status === HTTP_FORBIDDEN,
+    `a direct read of the bucket returns 403 (got ${direct.status})`,
+  );
+};
+
+/** The custom domain serves the same API. It is the address that the site calls. */
+const customDomainCheck = async (): Promise<void> => {
+  if (apiBaseUrl === apiUrl) {
+    console.log("skip custom domain check: API_BASE_URL is not set");
+    return;
+  }
+  let status = 0;
+  let allowOrigin: string | null = null;
+  for (let attempt = 1; attempt <= DOMAIN_ATTEMPTS; attempt += 1) {
+    try {
+      const response = await fetch(`${apiBaseUrl}/recipes?pageSize=1`);
+      await response.text();
+      status = response.status;
+      allowOrigin = response.headers.get("access-control-allow-origin");
+      if (status === HTTP_OK) break;
+    } catch {
+      // The name does not resolve yet, or the domain has no endpoint yet.
+    }
+    if (attempt < DOMAIN_ATTEMPTS) await sleep(DOMAIN_RETRY_MS);
+  }
+  check(status === HTTP_OK, `the custom domain ${apiBaseUrl} serves the list (got ${status})`);
+  check(allowOrigin === "*", "the custom domain answers with the CORS header");
+};
+
 const main = async (): Promise<void> => {
   let recipeId: string | undefined;
   let deleted = false;
 
   try {
-    // 1. Create a distinctive recipe.
-    const created = await request("POST", "/recipes", smokeRecipe);
-    check(created.status === 201, `create returns 201 (got ${created.status})`);
+    // 1. Create a distinctive recipe as the first user.
+    const created = await request("POST", "/recipes", smokeRecipe, ownerToken);
+    check(created.status === HTTP_CREATED, `create returns 201 (got ${created.status})`);
     recipeId = created.body.recipeId as string | undefined;
     check(typeof recipeId === "string", "create returns a recipeId");
     if (!recipeId) throw new Error("cannot continue without a recipeId");
 
-    // 2. Get it and assert the embedding is absent.
+    // 2. Get it with no token: reads are public. The embedding is absent, and
+    //    the recipe names its owner.
     const fetched = await request("GET", `/recipes/${recipeId}`);
-    check(fetched.status === 200, `get returns 200 (got ${fetched.status})`);
+    check(fetched.status === HTTP_OK, `get returns 200 with no token (got ${fetched.status})`);
+    check(fetched.allowOrigin === "*", "get carries the CORS header");
     check(!("embedding" in fetched.body), "get response has no embedding field");
     check(fetched.body.name === smokeRecipe.name, "get returns the stored name");
+    check(typeof fetched.body.ownerId === "string", "get returns the owner id");
+    check(fetched.body.ownerName === "CI Cook", "get returns the display name of the owner");
+    check(fetched.body.ratingCount === 0, "a new recipe has no ratings");
+    check(typeof fetched.body.createdAt === "string", "get returns the creation time");
 
-    // 2b. Requests without the API key are rejected by the gateway. Checked
-    // here deterministically because the pinned Schemathesis version cannot:
-    // its ignored_auth check accepts only 401, while API Gateway rejects
-    // missing keys with 403 by design.
-    const noKeyResponse = await fetch(`${apiUrl}/recipes/${recipeId}`, { method: "GET" });
-    await noKeyResponse.text();
+    // 2b. Every protected route rejects a request with no token. Checked here
+    // deterministically because the Schemathesis run excludes ignored_auth.
+    await anonymousWriteChecks(recipeId);
+    const badToken = await request("POST", "/recipes", smokeRecipe, "not-a-token");
     check(
-      noKeyResponse.status === 403,
-      `request without api key returns 403 (got ${noKeyResponse.status})`,
+      badToken.status === HTTP_UNAUTHORIZED,
+      `create with an invalid token returns 401 (got ${badToken.status})`,
     );
+    await corsChecks(recipeId);
 
     // 3. Search with a paraphrase sharing no keywords with the recipe text.
     const search = await request("POST", "/recipes/search", {
       query: "hot and hearty poultry dish",
     });
-    check(search.status === 200, `search returns 200 (got ${search.status})`);
+    check(search.status === HTTP_OK, `search returns 200 with no token (got ${search.status})`);
     const results = (search.body.results ?? []) as SearchResult[];
     const match = results.find((result) => result.recipeId === recipeId);
     check(match !== undefined, "semantic search finds the created recipe");
@@ -352,6 +755,9 @@ const main = async (): Promise<void> => {
       (result, index) => index === 0 || results[index - 1]!.similarity >= result.similarity,
     );
     check(sorted, "results are sorted by similarity descending");
+    const matchFields = (match ?? {}) as Record<string, unknown>;
+    check(matchFields.ownerName === "CI Cook", "a search result names the owner of the recipe");
+    check(matchFields.ratingCount === 0, "a search result carries the rating count");
 
     // 3b. Search pagination: a one-result page plus a cursor walk whenever
     // more matches exist in this environment.
@@ -359,7 +765,7 @@ const main = async (): Promise<void> => {
       query: "hot and hearty poultry dish",
       topK: 1,
     });
-    check(searchPageOne.status === 200, `paged search returns 200 (got ${searchPageOne.status})`);
+    check(searchPageOne.status === HTTP_OK, `paged search returns 200 (got ${searchPageOne.status})`);
     const searchPageOneResults = (searchPageOne.body.results ?? []) as SearchResult[];
     check(searchPageOneResults.length <= 1, "search honors topK=1 as the page size");
     if (typeof searchPageOne.body.nextCursor === "string") {
@@ -368,7 +774,7 @@ const main = async (): Promise<void> => {
         topK: 1,
         cursor: searchPageOne.body.nextCursor,
       });
-      check(searchPageTwo.status === 200, `search page 2 returns 200 (got ${searchPageTwo.status})`);
+      check(searchPageTwo.status === HTTP_OK, `search page 2 returns 200 (got ${searchPageTwo.status})`);
       const searchPageTwoResults = (searchPageTwo.body.results ?? []) as SearchResult[];
       check(
         searchPageTwoResults[0]?.recipeId !== searchPageOneResults[0]?.recipeId,
@@ -382,7 +788,7 @@ const main = async (): Promise<void> => {
       cuisine: "mexican",
       topK: 5,
     });
-    check(filtered.status === 200, `filtered search returns 200 (got ${filtered.status})`);
+    check(filtered.status === HTTP_OK, `filtered search returns 200 (got ${filtered.status})`);
     const filteredResults = (filtered.body.results ?? []) as SearchResult[];
     check(
       filteredResults.every((result) => result.cuisine === "mexican"),
@@ -406,7 +812,7 @@ const main = async (): Promise<void> => {
       // Without this check, a failed request (no results field) gives an empty
       // result list, and every "removes" probe would pass for the wrong reason.
       check(
-        response.status === 200,
+        response.status === HTTP_OK,
         `${probe.name}: search returns 200 (got ${response.status})`,
       );
       const probeResults = (response.body.results ?? []) as SearchResult[];
@@ -417,7 +823,7 @@ const main = async (): Promise<void> => {
 
     const conflict = await request("POST", "/recipes/search", conflictingCuisineFilters);
     check(
-      conflict.status === 400,
+      conflict.status === HTTP_BAD_REQUEST,
       `conflicting cuisine filters return 400 (got ${conflict.status})`,
     );
     check(
@@ -427,7 +833,7 @@ const main = async (): Promise<void> => {
 
     // 4b. List endpoint: page sizing, no embeddings, cursor walk, bad cursor.
     const listPage = await request("GET", "/recipes?pageSize=1");
-    check(listPage.status === 200, `list returns 200 (got ${listPage.status})`);
+    check(listPage.status === HTTP_OK, `list returns 200 with no token (got ${listPage.status})`);
     const listItems = (listPage.body.items ?? []) as { recipeId?: string }[];
     check(Array.isArray(listPage.body.items), "list returns an items array");
     check(listItems.length === 1, "list honors pageSize=1");
@@ -435,12 +841,16 @@ const main = async (): Promise<void> => {
       listItems.every((item) => !("embedding" in item)),
       "list items have no embedding field",
     );
+    check(
+      listItems.every((item) => typeof (item as Record<string, unknown>).ratingCount === "number"),
+      "list items carry the rating count",
+    );
     if (typeof listPage.body.nextCursor === "string") {
       const listPageTwo = await request(
         "GET",
         `/recipes?pageSize=1&cursor=${encodeURIComponent(listPage.body.nextCursor)}`,
       );
-      check(listPageTwo.status === 200, `list page 2 returns 200 (got ${listPageTwo.status})`);
+      check(listPageTwo.status === HTTP_OK, `list page 2 returns 200 (got ${listPageTwo.status})`);
       const listPageTwoItems = (listPageTwo.body.items ?? []) as { recipeId?: string }[];
       check(
         listPageTwoItems[0]?.recipeId !== listItems[0]?.recipeId,
@@ -448,30 +858,78 @@ const main = async (): Promise<void> => {
       );
     }
     const badCursor = await request("GET", "/recipes?cursor=not-a-valid-cursor");
-    check(badCursor.status === 400, `invalid list cursor returns 400 (got ${badCursor.status})`);
+    check(
+      badCursor.status === HTTP_BAD_REQUEST,
+      `invalid list cursor returns 400 (got ${badCursor.status})`,
+    );
 
-    // 5. Update it and assert 200.
-    const updated = await request("PUT", `/recipes/${recipeId}`, {
-      ...smokeRecipe,
-      description:
-        "A fiery, slow-simmered chicken stew with chipotle peppers, charred tomatoes, and a touch of cocoa.",
-    });
-    check(updated.status === 200, `update returns 200 (got ${updated.status})`);
+    // 5. The owner updates the recipe.
+    const updated = await request(
+      "PUT",
+      `/recipes/${recipeId}`,
+      {
+        ...smokeRecipe,
+        description:
+          "A fiery, slow-simmered chicken stew with chipotle peppers, charred tomatoes, and a touch of cocoa.",
+      },
+      ownerToken,
+    );
+    check(updated.status === HTTP_OK, `update by the owner returns 200 (got ${updated.status})`);
+
+    // 5a. Another signed-in user cannot change or delete it.
+    const foreignUpdate = await request("PUT", `/recipes/${recipeId}`, smokeRecipe, guestToken);
+    check(
+      foreignUpdate.status === HTTP_FORBIDDEN,
+      `update by another user returns 403 (got ${foreignUpdate.status})`,
+    );
+    const foreignDelete = await request("DELETE", `/recipes/${recipeId}`, undefined, guestToken);
+    check(
+      foreignDelete.status === HTTP_FORBIDDEN,
+      `delete by another user returns 403 (got ${foreignDelete.status})`,
+    );
 
     // 6. Update a random id and assert 404 (the conditional write at work).
-    const ghost = await request("PUT", `/recipes/${randomUUID()}`, smokeRecipe);
-    check(ghost.status === 404, `update of a missing recipe returns 404 (got ${ghost.status})`);
+    const ghost = await request("PUT", `/recipes/${randomUUID()}`, smokeRecipe, ownerToken);
+    check(
+      ghost.status === HTTP_NOT_FOUND,
+      `update of a missing recipe returns 404 (got ${ghost.status})`,
+    );
 
-    // 7. Delete it.
-    const removed = await request("DELETE", `/recipes/${recipeId}`);
-    check(removed.status === 200, `delete returns 200 (got ${removed.status})`);
-    deleted = removed.status === 200;
+    // 6a. The recipes of a user: the owner has this one, the other user has none.
+    const mine = await request("GET", "/me/recipes", undefined, ownerToken);
+    check(mine.status === HTTP_OK, `own recipes returns 200 (got ${mine.status})`);
+    const mineItems = (mine.body.items ?? []) as { recipeId?: string }[];
+    check(
+      mineItems.some((item) => item.recipeId === recipeId),
+      "own recipes of the owner has the smoke recipe",
+    );
+    const theirs = await request("GET", "/me/recipes", undefined, guestToken);
+    const theirItems = (theirs.body.items ?? []) as { recipeId?: string }[];
+    check(
+      theirItems.every((item) => item.recipeId !== recipeId),
+      "own recipes of another user does not have it",
+    );
+
+    // 6b. Community features and the image upload. Each group works on the
+    //     same recipe and checks totals in order, so the groups run in turn.
+    await commentChecks(recipeId);
+    await ratingChecks(recipeId);
+    await uploadChecks(recipeId);
+
+    // 7. The owner deletes it.
+    const removed = await request("DELETE", `/recipes/${recipeId}`, undefined, ownerToken);
+    check(removed.status === HTTP_OK, `delete by the owner returns 200 (got ${removed.status})`);
+    deleted = removed.status === HTTP_OK;
+    const gone = await request("GET", `/recipes/${recipeId}`);
+    check(gone.status === HTTP_NOT_FOUND, `get of a deleted recipe returns 404 (got ${gone.status})`);
   } finally {
     // Best-effort cleanup if an assertion threw before the delete step.
     if (recipeId && !deleted) {
-      await request("DELETE", `/recipes/${recipeId}`).catch(() => undefined);
+      await request("DELETE", `/recipes/${recipeId}`, undefined, ownerToken).catch(() => undefined);
     }
   }
+
+  await customDomainCheck();
 
   // The GraphQL leg runs after the REST leg so its paraphrase search cannot
   // match the (already deleted) REST smoke recipe.

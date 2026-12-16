@@ -1,0 +1,23 @@
+meta {
+  name: List Comments
+  type: http
+  seq: 8
+}
+
+get {
+  url: {{baseUrl}}/recipes/{{recipeId}}/comments?pageSize=10
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+}
+
+tests {
+  test("the list has the new comment, newest first", function () {
+    const items = res.getBody().items;
+    expect(items).to.be.an("array");
+    expect(items[0].commentId).to.equal(bru.getVar("commentId"));
+  });
+}

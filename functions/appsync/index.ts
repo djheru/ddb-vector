@@ -5,6 +5,7 @@ import { getRecipe } from "../get-recipe/core";
 import { listRecipes } from "../list-recipes/core";
 import { searchRecipes } from "../search-recipes/core";
 import { internalErrorEnvelope, toEnvelope } from "../shared/appsync";
+import { ADMIN_CALLER } from "../shared/caller";
 import type { ResolverEnvelope } from "../shared/appsync";
 import { logError } from "../shared/http";
 import { updateRecipe } from "../update-recipe/core";
@@ -14,6 +15,11 @@ import { updateRecipe } from "../update-recipe/core";
  * through this one function, which looks up the resolver for the field being
  * resolved. Registry keys are `ParentType.fieldName` so a Query and a Mutation
  * can never collide.
+ *
+ * An API key protects this API, and a key identifies no user. So every write
+ * runs as the admin caller: a created recipe has no owner, and an update or a
+ * delete applies to any recipe. Comments, ratings, uploads, and "my recipes"
+ * need a user, so they exist on the REST API only.
  */
 type ResolverArgs = Record<string, unknown>;
 type Resolver = (args: ResolverArgs) => Promise<ResolverEnvelope<unknown>>;
@@ -47,12 +53,18 @@ const registry = new Map<string, Resolver>([
         }),
       ),
   ],
-  ["Mutation.createRecipe", async (args) => toEnvelope(await createRecipe(args.input))],
+  [
+    "Mutation.createRecipe",
+    async (args) => toEnvelope(await createRecipe(args.input, ADMIN_CALLER)),
+  ],
   [
     "Mutation.updateRecipe",
-    async (args) => toEnvelope(await updateRecipe(args.recipeId, args.input)),
+    async (args) => toEnvelope(await updateRecipe(args.recipeId, args.input, ADMIN_CALLER)),
   ],
-  ["Mutation.deleteRecipe", async (args) => toEnvelope(await deleteRecipe(args.recipeId))],
+  [
+    "Mutation.deleteRecipe",
+    async (args) => toEnvelope(await deleteRecipe(args.recipeId, ADMIN_CALLER)),
+  ],
 ]);
 
 export const handler: AppSyncResolverHandler<ResolverArgs, ResolverEnvelope<unknown>> = async (

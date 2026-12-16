@@ -1,0 +1,16 @@
+meta {
+  name: Get My Rating
+  type: http
+  seq: 11
+}
+
+get {
+  url: {{baseUrl}}/recipes/{{recipeId}}/rating
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+  res.body.rating: eq 4
+}

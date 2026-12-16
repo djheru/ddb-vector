@@ -15,12 +15,16 @@ import {
 } from "aws-cdk-lib/pipelines";
 import type { Construct } from "constructs";
 import { AppStage } from "./app-stage";
+import { ENVIRONMENT_TAG, SITE_DOMAINS } from "./stage-config";
 
 // Schemathesis v3 CLI flags are used in ValidateDev. Schemathesis changed CLI
 // flags between major versions; if this pin ever crosses a major version,
 // re-check the flags against that version's documentation.
 const SCHEMATHESIS_VERSION = "3.39.16";
 const SCHEMATHESIS_MAX_EXAMPLES = 15;
+// The route poll in ValidateDev: 30 tries, 3 seconds apart (about 90 seconds).
+const ROUTE_POLL_ATTEMPTS = 30;
+const ROUTE_POLL_INTERVAL_SECONDS = 3;
 
 /**
  * Self-mutating CodePipeline: push to main -> Synth (npm ci, npm test, cdk
@@ -72,53 +76,75 @@ export class PipelineStack extends Stack {
     });
 
     const env = { account: this.account, region: this.region };
-    const dev = new AppStage(this, "Dev", { stage: "dev", env });
+    const dev = new AppStage(this, "Dev", {
+      stage: "dev",
+      env,
+      domain: SITE_DOMAINS.dev,
+    });
+
+    // ignored_auth is excluded: in this Schemathesis version it reports a
+    // public operation that ignores a bad token, and four read operations are
+    // public by design. smoke.ts asserts the 401 of every protected route
+    // deterministically instead.
+    // generation-allow-x00 false: NUL bytes in paths are rejected by the
+    // CloudFront edge with an HTML error page before reaching the API,
+    // which no JSON contract can describe. contrib-openapi-formats-uuid:
+    // honor format uuid when generating the recipeId path parameter.
+    // The token comes from the wrapper below, so this string must reach the
+    // wrapper unexpanded: it goes inside single quotes.
+    const schemathesisRun = `schemathesis run --checks all --exclude-checks ignored_auth --generation-allow-x00 false --contrib-openapi-formats-uuid --base-url "$API_URL" -H "Authorization: $ID_TOKEN" --hypothesis-max-examples ${SCHEMATHESIS_MAX_EXAMPLES} openapi/openapi.yaml`;
 
     const validateDev = new CodeBuildStep("ValidateDev", {
       input: source,
       envFromCfnOutputs: {
         API_URL: dev.apiUrl,
-        API_KEY_ID: dev.apiKeyId,
+        API_BASE_URL: dev.apiBaseUrl,
         GRAPHQL_URL: dev.graphqlUrl,
         GRAPHQL_API_ID: dev.graphqlApiId,
+        USER_POOL_ID: dev.userPoolId,
+        USER_POOL_CLIENT_ID: dev.userPoolClientId,
       },
       commands: [
         // The readiness resource in the VectorIndex construct blocks the Dev
         // deployment until the vector index is ACTIVE, so this step needs no
         // index-readiness polling. Do not add any.
-        'export API_KEY=$(aws apigateway get-api-key --api-key "$API_KEY_ID" --include-value --query value --output text)',
         // The AppSync api key id IS the key value (the da2-... string).
         'export GRAPHQL_API_KEY=$(aws appsync list-api-keys --api-id "$GRAPHQL_API_ID" --query "apiKeys[0].id" --output text)',
         // Fail here, not three commands later in smoke, if the fetch failed.
         '[ -n "$GRAPHQL_API_KEY" ] && [ "$GRAPHQL_API_KEY" != "None" ] || { echo "Failed to fetch the AppSync api key"; exit 1; }',
         "npm ci",
-        // One exception: two API Gateway data-plane surfaces are eventually
-        // consistent and CloudFormation cannot wait on either - a brand-new
-        // API key (403 Forbidden until it lands) and freshly deployed routes
-        // (403 Missing Authentication Token from nodes still serving the old
-        // route table). One bounded poll (up to ~90s) covers both by probing
-        // an authenticated request against the NEWEST route in the contract;
-        // keep this canary pointed at whatever route was added most recently.
-        `for i in $(seq 1 30); do [ "$(curl -s -o /dev/null -w '%{http_code}' -H "x-api-key: $API_KEY" "\${API_URL}recipes?pageSize=1")" != "403" ] && break; echo "waiting for key and route propagation ($i)"; sleep 3; done`,
-        "npx tsx scripts/smoke.ts",
+        // One exception: freshly deployed API Gateway routes are eventually
+        // consistent, and CloudFormation cannot wait on them. A node that
+        // still serves the old route table answers 403 Missing Authentication
+        // Token. One bounded poll covers it: the NEWEST protected route
+        // answers 401 to a request with no token when the route and its
+        // authorizer are live. Keep this canary on the route added last.
+        `for i in $(seq 1 ${ROUTE_POLL_ATTEMPTS}); do [ "$(curl -s -o /dev/null -w '%{http_code}' "\${API_URL}me/recipes")" = "401" ] && break; echo "waiting for route propagation ($i)"; sleep ${ROUTE_POLL_INTERVAL_SECONDS}; done`,
         `python3 -m pip install --user "schemathesis==${SCHEMATHESIS_VERSION}" || python3 -m pip install --user --break-system-packages "schemathesis==${SCHEMATHESIS_VERSION}"`,
         'export PATH="$HOME/.local/bin:$PATH"',
-        // ignored_auth is excluded: in this Schemathesis version it accepts
-        // only 401 as proof of enforcement, but API Gateway rejects missing
-        // API keys with 403 by design, producing false positives. smoke.ts
-        // asserts the no-key 403 deterministically instead.
-        // generation-allow-x00 false: NUL bytes in paths are rejected by the
-        // CloudFront edge with an HTML error page before reaching the API,
-        // which no JSON contract can describe. contrib-openapi-formats-uuid:
-        // honor format uuid when generating the recipeId path parameter.
-        `schemathesis run --checks all --exclude-checks ignored_auth --generation-allow-x00 false --contrib-openapi-formats-uuid --base-url "$API_URL" -H "x-api-key: $API_KEY" --hypothesis-max-examples ${SCHEMATHESIS_MAX_EXAMPLES} openapi/openapi.yaml`,
+        // The REST API accepts a write only from a signed-in user. The wrapper
+        // creates two users in the Dev pool, runs both commands with their
+        // tokens in ID_TOKEN and ID_TOKEN_OTHER, and deletes the users and
+        // their recipes at the end, also when a command fails.
+        `npx tsx scripts/with-test-users.ts 'npx tsx scripts/smoke.ts' '${schemathesisRun}'`,
       ],
       rolePolicyStatements: [
+        // The stage stacks deploy after this stack, so the pool has no ARN
+        // that this policy can name. The tag condition limits the statement
+        // to the pool of the Dev stage: no test user can exist in Prod.
         new PolicyStatement({
-          actions: ["apigateway:GET"],
-          resources: [
-            `arn:${this.partition}:apigateway:${this.region}::/apikeys/*`,
+          actions: [
+            "cognito-idp:AdminCreateUser",
+            "cognito-idp:AdminSetUserPassword",
+            "cognito-idp:AdminInitiateAuth",
+            "cognito-idp:AdminDeleteUser",
           ],
+          resources: [
+            `arn:${this.partition}:cognito-idp:${this.region}:${this.account}:userpool/*`,
+          ],
+          conditions: {
+            StringEquals: { [`aws:ResourceTag/${ENVIRONMENT_TAG}`]: dev.stageName },
+          },
         }),
         // ListApiKeys supports no resource-level permissions (empty resource
         // type in the service authorization reference), so this must be "*";
@@ -131,7 +157,12 @@ export class PipelineStack extends Stack {
     });
 
     pipeline.addStage(dev, { post: [validateDev] });
-    pipeline.addStage(new AppStage(this, "Prod", { stage: "prod", env }), {
+    const prod = new AppStage(this, "Prod", {
+      stage: "prod",
+      env,
+      domain: SITE_DOMAINS.prod,
+    });
+    pipeline.addStage(prod, {
       pre: [new ManualApprovalStep("PromoteToProd")],
     });
 

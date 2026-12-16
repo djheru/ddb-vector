@@ -1,5 +1,15 @@
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
+import type { AttributeValue } from "@aws-sdk/client-dynamodb";
+import { validationFailure } from "./results";
+import type { CoreResult } from "./results";
+import {
+  CURSOR_MAX_LENGTH,
+  isRecord,
+  LIST_PAGE_SIZE_DEFAULT,
+  LIST_PAGE_SIZE_MAX,
+  LIST_PAGE_SIZE_MIN,
+} from "./types";
 import type { SearchFilters } from "./types";
 
 /**
@@ -60,3 +70,43 @@ export const isSearchCursor = (value: unknown): value is SearchCursor =>
   Number.isInteger((value as Record<string, unknown>).offset) &&
   ((value as Record<string, unknown>).offset as number) >= 0 &&
   typeof (value as Record<string, unknown>).fingerprint === "string";
+
+/**
+ * REST delivers pageSize as a query-string string, GraphQL as an Int; both are
+ * coerced here. The gateway does not schema-validate query parameter ranges,
+ * so the declared 1-50 bound is enforced with a 400, not a clamp.
+ */
+export const parsePageSize = (value: unknown): CoreResult<number> => {
+  if (value === undefined) return { ok: true, value: LIST_PAGE_SIZE_DEFAULT };
+  const parsed = typeof value === "string" ? Number(value) : value;
+  if (
+    typeof parsed !== "number" ||
+    !Number.isInteger(parsed) ||
+    parsed < LIST_PAGE_SIZE_MIN ||
+    parsed > LIST_PAGE_SIZE_MAX
+  ) {
+    return validationFailure(
+      `pageSize must be an integer in range ${LIST_PAGE_SIZE_MIN}-${LIST_PAGE_SIZE_MAX}`,
+    );
+  }
+  return { ok: true, value: parsed };
+};
+
+/**
+ * A list cursor is a marshalled DynamoDB LastEvaluatedKey. This accepts only a
+ * cursor with exactly the given attributes, all strings. Anything else returns
+ * undefined, so a bad cursor never reaches DynamoDB.
+ */
+export const decodeStartKey = (
+  cursor: unknown,
+  fields: readonly string[],
+): Record<string, AttributeValue> | undefined => {
+  if (typeof cursor !== "string" || cursor.length > CURSOR_MAX_LENGTH) return undefined;
+  const decoded = decodeCursor(cursor);
+  if (!isRecord(decoded) || Object.keys(decoded).length !== fields.length) return undefined;
+  const valid = fields.every((field) => {
+    const attribute = decoded[field];
+    return isRecord(attribute) && typeof attribute.S === "string";
+  });
+  return valid ? (decoded as Record<string, AttributeValue>) : undefined;
+};

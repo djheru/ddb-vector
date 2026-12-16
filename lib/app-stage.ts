@@ -1,33 +1,55 @@
 import type { CfnOutput, StageProps } from "aws-cdk-lib";
 import { Stage } from "aws-cdk-lib";
 import type { Construct } from "constructs";
-import type { StageName } from "./recipe-catalog-stack";
 import { RecipecatalogStack } from "./recipe-catalog-stack";
+import type { SiteDomain, StageName } from "./stage-config";
+import { WebHostingStack } from "./web-hosting-stack";
 
 export interface AppStageProps extends StageProps {
   readonly stage: StageName;
+  /**
+   * The site domain of the stage. The pipeline sets it for Dev and Prod. A
+   * personal sandbox leaves it out and gets the generated AWS addresses.
+   */
+  readonly domain?: SiteDomain;
 }
 
 /**
- * Wraps the application stack and re-exposes its outputs so the pipeline can
- * feed them to validation steps via envFromCfnOutputs. Stack names come out as
- * Dev-Recipecatalog, Prod-Recipecatalog, and Sandbox-<name>-Recipecatalog.
+ * Wraps the application stacks and re-exposes their outputs so the pipeline
+ * can feed them to its steps via envFromCfnOutputs. Stack names come out as
+ * Dev-Recipecatalog and Dev-RecipecatalogWeb (and the same for Prod and
+ * Sandbox-<name>).
  */
 export class AppStage extends Stage {
   readonly apiUrl: CfnOutput;
-  readonly apiKeyId: CfnOutput;
+  readonly apiBaseUrl: CfnOutput;
   readonly graphqlUrl: CfnOutput;
   readonly graphqlApiId: CfnOutput;
+  readonly userPoolId: CfnOutput;
+  readonly userPoolClientId: CfnOutput;
+  readonly webAppId: CfnOutput;
+  readonly webDefaultUrl: CfnOutput;
+  readonly webUrl: CfnOutput;
   readonly stack: RecipecatalogStack;
+  readonly webStack: WebHostingStack;
 
   constructor(scope: Construct, id: string, props: AppStageProps) {
     super(scope, id, props);
-    this.stack = new RecipecatalogStack(this, "Recipecatalog", {
+    const shared = {
       stage: props.stage,
-    });
+      ...(props.domain ? { domain: props.domain } : {}),
+    };
+    this.stack = new RecipecatalogStack(this, "Recipecatalog", shared);
+    this.webStack = new WebHostingStack(this, "RecipecatalogWeb", shared);
+
     this.apiUrl = this.stack.apiUrl;
-    this.apiKeyId = this.stack.apiKeyId;
+    this.apiBaseUrl = this.stack.apiBaseUrl;
     this.graphqlUrl = this.stack.graphqlUrl;
     this.graphqlApiId = this.stack.graphqlApiId;
+    this.userPoolId = this.stack.userPoolId;
+    this.userPoolClientId = this.stack.userPoolClientId;
+    this.webAppId = this.webStack.webAppId;
+    this.webDefaultUrl = this.webStack.webDefaultUrl;
+    this.webUrl = this.webStack.webUrl;
   }
 }

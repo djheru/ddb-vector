@@ -545,3 +545,54 @@ The construct ID changed from `"RecipeEmbeddingIndex"` to `"RecipeVectorIndex"`.
 Trade-off: an index replacement now needs two deployments (Section 6.4). The earlier custom resource needed one.
 
 Not verified: a new stack that creates the table with a global secondary index and a vector index in the same operation. `CreateTable` accepts both parameters, but no new environment was deployed after this change.
+
+## 21. Addendum: accounts, ownership, community, images, domains, web hosting (2026-12-16)
+
+The service gets a public web application. Anyone browses and searches. A signed-in user publishes recipes with photos, comments, and rates. This addendum supersedes Section 5.2 (the function list), Section 7.3 (API key and usage plan), Section 8.4 (update handler), and the auth parts of Sections 9, 10, and 12.3.
+
+### 21.1 Access
+
+- Sign-in is a Cognito user pool: email address as the user name, a required `name` attribute (the display name), an email code for confirmation. One public client, no secret, SRP sign-in. Non-prod clients also allow `ADMIN_USER_PASSWORD_AUTH`, which only a caller with IAM permission on the pool can use.
+- The REST API has no API key and no usage plan. A browser application cannot keep a key secret.
+- Public operations: `listRecipes`, `getRecipe`, `searchRecipes`, `listComments`. Protected operations (Cognito authorizer, ID token in `Authorization`): `createRecipe`, `updateRecipe`, `deleteRecipe`, `createComment`, `deleteComment`, `getMyRating`, `rateRecipe`, `createUpload`, `listMyRecipes`.
+- Throttles: 50 requests per second and a burst of 100 for the stage; 10 and 20 for `POST /recipes/search`, because every search calls Bedrock.
+- AppSync keeps its API key and becomes the curator path: `ADMIN_CALLER`, recipes with no owner, permission to change any recipe. It serves the six catalog operations only.
+
+### 21.2 Data
+
+- Recipe items gain `ownerId`, `ownerName`, `imageKey`, `createdAt`, `updatedAt`, `ratingCount`, `ratingSum`. No index changes on the recipes table: the table takes one index operation per stack operation, and Prod receives many commits in one operation.
+- `GET /recipes` reads the ids and the order from `RecipeListIndex` and loads the items with `BatchGetItem`.
+- `CommunityTable` (`pk`, `sk`, on-demand; retained, protected, and with point-in-time recovery in Prod):
+  - `RECIPE#<recipeId>` / `COMMENT#<uuidv7>`: a comment. UUIDv7 ids sort by time.
+  - `RECIPE#<recipeId>` / `RATING#<userId>`: the one rating of a user for a recipe.
+  - `USER#<userId>` / `RECIPE#<recipeId>`: a recipe that the user owns (`GET /me/recipes`).
+- Transactions: create recipe (recipe + owner pointer), create comment (recipe-exists check + comment), rate (rating + `ADD` on the recipe totals, with a condition on the previous rating).
+- Update is one conditional `UpdateItem`; delete is one conditional `DeleteItem`. Both use `attribute_exists(recipeId) AND ownerId = :callerId` and `ReturnValuesOnConditionCheckFailure: ALL_OLD`. A failed condition with an old item is 403; with no old item it is 404. Verified on the Dev table on 2026-12-16, together with `TransactWriteItems` on a table that has a vector index.
+- A read that follows a person's own write is a consistent read.
+
+### 21.3 Images
+
+- `POST /uploads` returns a presigned POST: key `uploads/<userId>/<uuid>.<ext>`, content type `image/jpeg`, `image/png`, or `image/webp`, size 1 byte to 5 MiB, valid for 300 seconds.
+- The bucket is private (block public access, TLS only, S3-managed encryption). A CloudFront distribution with origin access control serves the images at its generated domain.
+- `imageKey` on a recipe must be in the folder of the caller. `imageUrl` is `IMAGE_BASE_URL` + key.
+
+### 21.4 Domains, CORS, web hosting
+
+- `lib/stage-config.ts` maps each pipeline stage to a site domain and a hosted zone id. The API is at `api.<site domain>`: an ACM certificate validated through the zone, a regional API Gateway domain (TLS 1.2), and an alias record. A sandbox has no domain.
+- The site and the API are different origins, so CORS applies. Every Lambda response and every gateway response carries `Access-Control-Allow-Origin: *`. `lib/openapi.ts` adds an `OPTIONS` mock method to every path of the API definition at synth. `openapi.yaml` holds no `OPTIONS` operation.
+- `<Stage>-RecipecatalogWeb` declares an Amplify Hosting app (no repository), one branch (`main`), a rewrite rule for client-side routes, security headers with a Content-Security-Policy, and the domain association. The pipeline uploads each build as a manual deployment.
+- Pipeline roles reach stage resources through the `recipecatalog:environment` tag (IAM condition `aws:ResourceTag`), because the stage stacks deploy after the pipeline stack.
+
+### 21.5 Validation
+
+- `ValidateDev` runs `scripts/with-test-users.ts`, which creates two confirmed users in the Dev pool, runs the smoke script and Schemathesis with their ID tokens, and deletes the users and their recipes at the end.
+- The smoke script checks: 401 with the CORS header on all nine protected routes with no token; the preflight answer; owner-only update and delete (403 for another user, and for any user on a recipe with no owner); comments; ratings and their totals; an upload to S3 and the image through CloudFront; the custom domain.
+- Schemathesis still excludes `ignored_auth`: four operations are public by design.
+
+### 21.6 Limits that this change accepts
+
+- An upload that no recipe uses stays in the bucket.
+- A recipe owner cannot delete the comments of other people on the recipe.
+- The search route is public and calls Bedrock; the route throttle is the cost limit. AWS WAF is the next step for a real launch.
+- Cognito sends email from its default sender, which has a low daily limit.
+- The display name on a recipe or comment is a copy from the time of the write. A later name change does not update it.

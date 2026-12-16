@@ -1,0 +1,31 @@
+meta {
+  name: Create With Invalid Token
+  type: http
+  seq: 5
+}
+
+post {
+  url: {{baseUrl}}/recipes
+  body: json
+  auth: none
+}
+
+headers {
+  Authorization: not-a-real-token
+}
+
+body:json {
+  {
+    "name": "Unsigned Recipe",
+    "cuisine": "french",
+    "description": "A valid body from a caller who did not sign in.",
+    "ingredients": [
+      { "name": "thin air", "amount": "1", "unit": "cup" }
+    ],
+    "steps": ["Send the request with a bad token"]
+  }
+}
+
+assert {
+  res.status: eq 401
+}

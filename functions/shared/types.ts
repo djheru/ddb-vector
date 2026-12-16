@@ -1,4 +1,7 @@
-import { ConditionalCheckFailedException } from "@aws-sdk/client-dynamodb";
+import {
+  ConditionalCheckFailedException,
+  TransactionCanceledException,
+} from "@aws-sdk/client-dynamodb";
 import type { AttributeValue } from "@aws-sdk/client-dynamodb";
 
 /**
@@ -47,6 +50,25 @@ export const LIST_PAGE_SIZE_MIN = 1;
 export const LIST_PAGE_SIZE_MAX = 50;
 export const LIST_PAGE_SIZE_DEFAULT = 20;
 export const CURSOR_MAX_LENGTH = 2048;
+export const COMMENT_BODY_MIN_LENGTH = 1;
+export const COMMENT_BODY_MAX_LENGTH = 2000;
+export const RATING_MIN = 1;
+export const RATING_MAX = 5;
+const BYTES_PER_MEBIBYTE = 1024 * 1024;
+export const MAX_UPLOAD_BYTES = 5 * BYTES_PER_MEBIBYTE;
+export const UPLOAD_TICKET_TTL_SECONDS = 300;
+/** Accepted upload content types and the file extension that each one gets. */
+export const UPLOAD_EXTENSIONS = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+} as const;
+export type UploadContentType = keyof typeof UPLOAD_EXTENSIONS;
+export const IMAGE_KEY_MAX_LENGTH = 200;
+// uploads/<user id>/<uuid>.<extension>. One fixed folder depth, so a key can
+// never point outside the folder of the user that the first segment names.
+export const IMAGE_KEY_PATTERN =
+  /^uploads\/[A-Za-z0-9-]{1,64}\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(jpg|png|webp)$/;
 
 /**
  * The engine caps TopK at 100 (spec ground truth 8). Search pagination fetches
@@ -101,6 +123,7 @@ export interface RecipeInput {
   description: string;
   ingredients: Ingredient[];
   steps: string[];
+  imageKey?: string;
 }
 
 export interface ValidationSuccess {
@@ -238,6 +261,13 @@ export const validateRecipeInput = (value: unknown): ValidationResult => {
     });
   }
 
+  // GraphQL sends null for an omitted optional field; null means no image.
+  if (value.imageKey !== undefined && value.imageKey !== null) {
+    errors.push(
+      ...checkString("imageKey", value.imageKey, 1, IMAGE_KEY_MAX_LENGTH, IMAGE_KEY_PATTERN),
+    );
+  }
+
   if (errors.length > 0) return { ok: false, errors };
 
   // Reconstruct with only the contract's fields so unknown properties never
@@ -258,6 +288,7 @@ export const validateRecipeInput = (value: unknown): ValidationResult => {
   if (record.prepTimeMinutes !== undefined) recipe.prepTimeMinutes = record.prepTimeMinutes as number;
   if (record.cookTimeMinutes !== undefined) recipe.cookTimeMinutes = record.cookTimeMinutes as number;
   if (record.servings !== undefined) recipe.servings = record.servings as number;
+  if (typeof record.imageKey === "string") recipe.imageKey = record.imageKey;
   return { ok: true, recipe };
 };
 
@@ -291,8 +322,37 @@ export const recipeToItem = (
   },
   steps: { L: recipe.steps.map((step) => ({ S: step })) },
   embedding: { L: embedding.map((component) => ({ N: String(component) })) },
+  ...(recipe.imageKey !== undefined && { imageKey: { S: recipe.imageKey } }),
 });
 
 export const isConditionalCheckFailed = (error: unknown): boolean =>
   error instanceof ConditionalCheckFailedException ||
   (error instanceof Error && error.name === "ConditionalCheckFailedException");
+
+/**
+ * The item that a failed condition returned, when the request asked for it
+ * with ReturnValuesOnConditionCheckFailure. Undefined means that no item
+ * exists under the key.
+ */
+export const conditionFailureItem = (
+  error: unknown,
+): Record<string, AttributeValue> | undefined => {
+  const item = (error as { Item?: Record<string, AttributeValue> }).Item;
+  return item && Object.keys(item).length > 0 ? item : undefined;
+};
+
+export const CONDITION_FAILED_CODE = "ConditionalCheckFailed";
+
+/**
+ * The cancellation code of each item of a cancelled transaction, in request
+ * order ("None" for an item that did not cause the cancellation). Undefined
+ * when the error is not a cancelled transaction.
+ */
+export const cancellationCodes = (error: unknown): string[] | undefined => {
+  const isCanceled =
+    error instanceof TransactionCanceledException ||
+    (error instanceof Error && error.name === "TransactionCanceledException");
+  if (!isCanceled) return undefined;
+  const reasons = (error as { CancellationReasons?: { Code?: string }[] }).CancellationReasons;
+  return (reasons ?? []).map((reason) => reason.Code ?? "None");
+};

@@ -8,6 +8,7 @@ import {
   isSearchCursor,
   searchFingerprint,
 } from "../shared/pagination";
+import { imageUrlFor, summarizeRatings } from "../shared/recipe-view";
 import { success, validationFailure } from "../shared/results";
 import type { CoreResult } from "../shared/results";
 import {
@@ -39,15 +40,37 @@ export interface SearchResultShape {
   prepTimeMinutes?: number;
   cookTimeMinutes?: number;
   servings?: number;
+  imageKey?: string;
+  imageUrl?: string;
+  ownerName?: string;
+  ratingCount: number;
+  ratingAverage?: number;
   similarity: number;
   distance: number;
 }
 
-/** Result fields that come from the stored item, not from the search `Score`. */
-type StoredResultAttribute = Exclude<keyof SearchResultShape, "similarity" | "distance">;
+/**
+ * The stored attributes that a search reads. A result copies most of them
+ * unchanged. `imageKey` also gives `imageUrl`, and `ratingSum` with
+ * `ratingCount` gives `ratingAverage`.
+ */
+interface StoredSearchItem {
+  recipeId: string;
+  name: string;
+  cuisine?: string;
+  description?: string;
+  dietary?: string[];
+  prepTimeMinutes?: number;
+  cookTimeMinutes?: number;
+  servings?: number;
+  imageKey?: string;
+  ownerName?: string;
+  ratingCount?: number;
+  ratingSum?: number;
+}
 
 // `satisfies` makes the compiler reject a missing key and an extra key, so the
-// projection always matches `SearchResultShape`. A missing attribute would
+// projection always matches `StoredSearchItem`. A missing attribute would
 // not fail at run time: DynamoDB omits it and the response field is undefined.
 const PROJECTED_ATTRIBUTES = Object.keys({
   recipeId: true,
@@ -58,7 +81,11 @@ const PROJECTED_ATTRIBUTES = Object.keys({
   prepTimeMinutes: true,
   cookTimeMinutes: true,
   servings: true,
-} satisfies Record<StoredResultAttribute, true>);
+  imageKey: true,
+  ownerName: true,
+  ratingCount: true,
+  ratingSum: true,
+} satisfies Record<keyof StoredSearchItem, true>);
 
 /**
  * Returns only the attributes that a search result uses. Each name has a `#`
@@ -149,20 +176,27 @@ export const searchRecipes = async (
   const pool = (response.SearchResults ?? [])
     .flatMap((result): SearchResultShape[] => {
       if (!result.Item || typeof result.Score !== "number") return [];
-      const item = unmarshall(result.Item);
+      const item = unmarshall(result.Item) as StoredSearchItem;
+      const imageUrl = imageUrlFor(item.imageKey);
       // COSINE Score is a distance: lower is better, 0 means identical.
       const distance = result.Score;
       const similarity = round(1 - distance);
+      // Each field is named, so an attribute outside the contract never
+      // reaches the response.
       return [
         {
-          recipeId: item.recipeId as string,
-          name: item.name as string,
-          cuisine: item.cuisine as string | undefined,
-          description: item.description as string | undefined,
-          dietary: item.dietary as string[] | undefined,
-          prepTimeMinutes: item.prepTimeMinutes as number | undefined,
-          cookTimeMinutes: item.cookTimeMinutes as number | undefined,
-          servings: item.servings as number | undefined,
+          recipeId: item.recipeId,
+          name: item.name,
+          cuisine: item.cuisine,
+          description: item.description,
+          dietary: item.dietary,
+          prepTimeMinutes: item.prepTimeMinutes,
+          cookTimeMinutes: item.cookTimeMinutes,
+          servings: item.servings,
+          imageKey: item.imageKey,
+          ...(imageUrl && { imageUrl }),
+          ownerName: item.ownerName,
+          ...summarizeRatings(item.ratingSum, item.ratingCount),
           similarity,
           distance,
         },

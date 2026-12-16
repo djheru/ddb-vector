@@ -1,19 +1,25 @@
-import { DynamoDBClient, QueryCommand } from "@aws-sdk/client-dynamodb";
+import { BatchGetItemCommand, DynamoDBClient, QueryCommand } from "@aws-sdk/client-dynamodb";
 import type { AttributeValue } from "@aws-sdk/client-dynamodb";
 import { mockClient } from "aws-sdk-client-mock";
 import { beforeEach, describe, expect, it } from "vitest";
 import { handler } from "../../functions/list-recipes/index";
 import { encodeCursor } from "../../functions/shared/pagination";
-import { apiEvent, parseBody, setHandlerEnv, storedItem, TEST_UUID } from "./helpers";
+import {
+  apiEvent,
+  parseBody,
+  setHandlerEnv,
+  storedItem,
+  TEST_TABLE_NAME,
+  TEST_UUID,
+} from "./helpers";
 
 const ddbMock = mockClient(DynamoDBClient);
 
-const listedItem = (
-  recipeId: string,
-  name: string,
-): Record<string, AttributeValue> => ({
-  ...storedItem(recipeId, name, "mexican"),
-  entityType: { S: "RECIPE" },
+const SECOND_UUID = "660e8400-e29b-41d4-a716-446655440111";
+
+/** A list index entry: the query asks only for the table key. */
+const indexEntry = (recipeId: string): Record<string, AttributeValue> => ({
+  recipeId: { S: recipeId },
 });
 
 const lastEvaluatedKey = (recipeId: string, name: string): Record<string, AttributeValue> => ({
@@ -27,44 +33,125 @@ interface ListBody {
   nextCursor?: string;
 }
 
+const bodyOf = (body: string): ListBody => parseBody(body) as unknown as ListBody;
+
 beforeEach(() => {
   ddbMock.reset();
   setHandlerEnv();
 });
 
 describe("list-recipes handler", () => {
-  it("queries the list index and strips internal fields from items", async () => {
-    ddbMock.on(QueryCommand).resolves({ Items: [listedItem(TEST_UUID, "Spicy Chicken Stew")] });
+  it("queries the list index for the page order and reads the items from the table", async () => {
+    ddbMock.on(QueryCommand).resolves({ Items: [indexEntry(TEST_UUID)] });
+    ddbMock.on(BatchGetItemCommand).resolves({
+      Responses: {
+        [TEST_TABLE_NAME]: [
+          {
+            ...storedItem(TEST_UUID, "Spicy Chicken Stew", "mexican"),
+            ratingSum: { N: "8" },
+            ratingCount: { N: "2" },
+          },
+        ],
+      },
+    });
 
     const response = await handler(apiEvent({}));
 
     expect(response.statusCode).toBe(200);
-    const body = parseBody(response.body) as unknown as ListBody;
+    const body = bodyOf(response.body);
     expect(body.items).toHaveLength(1);
     expect(body.items[0]!.recipeId).toBe(TEST_UUID);
-    expect(body.items[0]).not.toHaveProperty("entityType");
-    expect(body.items[0]).not.toHaveProperty("embedding");
+    expect(body.items[0]!.ratingCount).toBe(2);
+    expect(body.items[0]!.ratingAverage).toBe(4);
+    expect(body.items[0]).not.toHaveProperty("ratingSum");
     expect(body.nextCursor).toBeUndefined();
 
-    const calls = ddbMock.commandCalls(QueryCommand);
-    expect(calls).toHaveLength(1);
-    const input = calls[0]!.args[0].input;
-    expect(input.IndexName).toBe("RecipeListIndex");
-    expect(input.KeyConditionExpression).toBe("entityType = :entityType");
-    expect(input.ExpressionAttributeValues).toEqual({ ":entityType": { S: "RECIPE" } });
-    expect(input.Limit).toBe(20);
-    expect(input.ExclusiveStartKey).toBeUndefined();
+    const query = ddbMock.commandCalls(QueryCommand)[0]!.args[0].input;
+    expect(query.IndexName).toBe("RecipeListIndex");
+    expect(query.KeyConditionExpression).toBe("entityType = :entityType");
+    expect(query.ExpressionAttributeValues).toEqual({ ":entityType": { S: "RECIPE" } });
+    expect(query.ProjectionExpression).toBe("recipeId");
+    expect(query.Limit).toBe(20);
+    expect(query.ExclusiveStartKey).toBeUndefined();
+
+    const batch = ddbMock.commandCalls(BatchGetItemCommand)[0]!.args[0].input;
+    const request = batch.RequestItems?.[TEST_TABLE_NAME];
+    expect(request?.Keys).toEqual([{ recipeId: { S: TEST_UUID } }]);
+    // The read never loads the stored vector.
+    expect(Object.values(request?.ExpressionAttributeNames ?? {})).not.toContain("embedding");
+    expect(Object.values(request?.ExpressionAttributeNames ?? {})).toContain("ownerName");
+  });
+
+  it("returns the items in index order, whatever order the batch read returns", async () => {
+    ddbMock.on(QueryCommand).resolves({ Items: [indexEntry(TEST_UUID), indexEntry(SECOND_UUID)] });
+    ddbMock.on(BatchGetItemCommand).resolves({
+      Responses: {
+        [TEST_TABLE_NAME]: [
+          storedItem(SECOND_UUID, "Zucchini Fritters", "greek"),
+          storedItem(TEST_UUID, "Apple Tart", "french"),
+        ],
+      },
+    });
+
+    const response = await handler(apiEvent({}));
+
+    expect(bodyOf(response.body).items.map((item) => item.name)).toEqual([
+      "Apple Tart",
+      "Zucchini Fritters",
+    ]);
+  });
+
+  it("reads unprocessed keys again", async () => {
+    ddbMock.on(QueryCommand).resolves({ Items: [indexEntry(TEST_UUID), indexEntry(SECOND_UUID)] });
+    ddbMock
+      .on(BatchGetItemCommand)
+      .resolvesOnce({
+        Responses: { [TEST_TABLE_NAME]: [storedItem(TEST_UUID, "Apple Tart", "french")] },
+        UnprocessedKeys: { [TEST_TABLE_NAME]: { Keys: [{ recipeId: { S: SECOND_UUID } }] } },
+      })
+      .resolvesOnce({
+        Responses: { [TEST_TABLE_NAME]: [storedItem(SECOND_UUID, "Zucchini Fritters", "greek")] },
+      });
+
+    const response = await handler(apiEvent({}));
+
+    expect(bodyOf(response.body).items).toHaveLength(2);
+    const calls = ddbMock.commandCalls(BatchGetItemCommand);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.args[0].input.RequestItems?.[TEST_TABLE_NAME]?.Keys).toEqual([
+      { recipeId: { S: SECOND_UUID } },
+    ]);
+  });
+
+  it("leaves out a recipe that was deleted after the index query", async () => {
+    ddbMock.on(QueryCommand).resolves({ Items: [indexEntry(TEST_UUID), indexEntry(SECOND_UUID)] });
+    ddbMock.on(BatchGetItemCommand).resolves({
+      Responses: { [TEST_TABLE_NAME]: [storedItem(SECOND_UUID, "Zucchini Fritters", "greek")] },
+    });
+
+    const response = await handler(apiEvent({}));
+
+    expect(bodyOf(response.body).items.map((item) => item.recipeId)).toEqual([SECOND_UUID]);
+  });
+
+  it("does not read the table for an empty page", async () => {
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
+
+    const response = await handler(apiEvent({}));
+
+    expect(bodyOf(response.body).items).toEqual([]);
+    expect(ddbMock.commandCalls(BatchGetItemCommand)).toHaveLength(0);
   });
 
   it("returns a nextCursor that round-trips into ExclusiveStartKey", async () => {
     const key = lastEvaluatedKey(TEST_UUID, "Spicy Chicken Stew");
-    ddbMock.on(QueryCommand).resolves({
-      Items: [listedItem(TEST_UUID, "Spicy Chicken Stew")],
-      LastEvaluatedKey: key,
+    ddbMock.on(QueryCommand).resolves({ Items: [indexEntry(TEST_UUID)], LastEvaluatedKey: key });
+    ddbMock.on(BatchGetItemCommand).resolves({
+      Responses: { [TEST_TABLE_NAME]: [storedItem(TEST_UUID, "Spicy Chicken Stew", "mexican")] },
     });
 
     const firstPage = await handler(apiEvent({ queryStringParameters: { pageSize: "1" } }));
-    const cursor = (parseBody(firstPage.body) as unknown as ListBody).nextCursor;
+    const cursor = bodyOf(firstPage.body).nextCursor;
     expect(cursor).toBeDefined();
 
     ddbMock.on(QueryCommand).resolves({ Items: [] });
@@ -92,6 +179,8 @@ describe("list-recipes handler", () => {
       encodeCursor({ anything: "else" }),
       encodeCursor({ recipeId: { S: "x" }, entityType: { S: "RECIPE" } }),
       encodeCursor([1, 2, 3]),
+      // The right attributes, but a partition that the list never queries.
+      encodeCursor({ recipeId: { S: "x" }, entityType: { S: "OTHER" }, name: { S: "y" } }),
     ]) {
       const response = await handler(apiEvent({ queryStringParameters: { cursor } }));
       expect(response.statusCode, `cursor=${cursor}`).toBe(400);

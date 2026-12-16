@@ -7,6 +7,18 @@ export const TEST_TABLE_NAME = "TestRecipes";
 export const TEST_INDEX_NAME = "RecipeEmbeddingIndex";
 export const TEST_LIST_INDEX_NAME = "RecipeListIndex";
 export const TEST_MODEL_ID = "amazon.titan-embed-text-v2:0";
+export const TEST_COMMUNITY_TABLE_NAME = "TestCommunity";
+export const TEST_IMAGE_BUCKET_NAME = "test-recipe-images";
+export const TEST_IMAGE_BASE_URL = "https://images.example.test";
+
+/** Claims of the signed-in user, as the Cognito authorizer passes them on. */
+export const TEST_USER_ID = "11111111-2222-4333-8444-555555555555";
+export const OTHER_USER_ID = "99999999-8888-4777-8666-555555555555";
+export const TEST_CLAIMS: Record<string, string> = {
+  sub: TEST_USER_ID,
+  name: "Ada Cook",
+  email: "ada@example.com",
+};
 
 export const setHandlerEnv = (): void => {
   process.env.TABLE_NAME = TEST_TABLE_NAME;
@@ -14,6 +26,9 @@ export const setHandlerEnv = (): void => {
   process.env.VECTOR_INDEX_NAME = TEST_INDEX_NAME;
   process.env.LIST_INDEX_NAME = TEST_LIST_INDEX_NAME;
   process.env.SIMILARITY_THRESHOLD = "0.3";
+  process.env.COMMUNITY_TABLE_NAME = TEST_COMMUNITY_TABLE_NAME;
+  process.env.IMAGE_BUCKET_NAME = TEST_IMAGE_BUCKET_NAME;
+  process.env.IMAGE_BASE_URL = TEST_IMAGE_BASE_URL;
 };
 
 /** Minimal Bedrock InvokeModel response carrying an embedding payload. */
@@ -30,6 +45,8 @@ export const apiEvent = (input: {
   rawBody?: string;
   pathParameters?: Record<string, string>;
   queryStringParameters?: Record<string, string>;
+  /** Present on a request that passed the Cognito authorizer. */
+  claims?: Record<string, string>;
 }): APIGatewayProxyEvent =>
   ({
     body:
@@ -40,6 +57,7 @@ export const apiEvent = (input: {
           : null,
     pathParameters: input.pathParameters ?? null,
     queryStringParameters: input.queryStringParameters ?? null,
+    requestContext: input.claims ? { authorizer: { claims: input.claims } } : {},
   }) as unknown as APIGatewayProxyEvent;
 
 /** Minimal AppSync resolver event: the lambdalith reads info + arguments. */

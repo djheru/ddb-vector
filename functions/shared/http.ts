@@ -1,9 +1,17 @@
 import type { APIGatewayProxyResult } from "aws-lambda";
-import type { CoreFailure } from "./results";
+import type { CoreFailure, CoreFailureKind } from "./results";
+
+// The site and the API have different origins, so the browser needs this
+// header on every response. The API uses a token header, not cookies, so
+// any origin is safe.
+const RESPONSE_HEADERS = {
+  "Content-Type": "application/json",
+  "Access-Control-Allow-Origin": "*",
+};
 
 export const jsonResponse = (statusCode: number, body: unknown): APIGatewayProxyResult => ({
   statusCode,
-  headers: { "Content-Type": "application/json" },
+  headers: RESPONSE_HEADERS,
   body: JSON.stringify(body),
 });
 
@@ -11,9 +19,20 @@ export const badRequest = (error: string): APIGatewayProxyResult => jsonResponse
 
 export const notFound = (error: string): APIGatewayProxyResult => jsonResponse(404, { error });
 
+const FAILURE_STATUS = {
+  validation: 400,
+  unauthorized: 401,
+  forbidden: 403,
+  not_found: 404,
+} satisfies Record<CoreFailureKind, number>;
+
 /** Maps a core failure to its REST status code. */
 export const failureResponse = (failure: CoreFailure): APIGatewayProxyResult =>
-  failure.kind === "validation" ? badRequest(failure.message) : notFound(failure.message);
+  jsonResponse(FAILURE_STATUS[failure.kind], { error: failure.message });
+
+/** For a protected route that received no authorizer claims. */
+export const unauthorized = (): APIGatewayProxyResult =>
+  jsonResponse(FAILURE_STATUS.unauthorized, { error: "Unauthorized" });
 
 /**
  * Every 500 body is exactly this generic message. Details are logged

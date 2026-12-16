@@ -1,6 +1,6 @@
 import type { StackProps } from "aws-cdk-lib";
-import { CfnOutput, Duration, Expiration, RemovalPolicy, Stack } from "aws-cdk-lib";
-import { ApiDefinition, Period, SpecRestApi } from "aws-cdk-lib/aws-apigateway";
+import { CfnOutput, Duration, Expiration, RemovalPolicy, Stack, Stage } from "aws-cdk-lib";
+import { ApiDefinition, SpecRestApi } from "aws-cdk-lib/aws-apigateway";
 import {
   AuthorizationType,
   Code,
@@ -19,18 +19,26 @@ import { Architecture, Runtime } from "aws-cdk-lib/aws-lambda";
 import { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
 import { LogGroup, RetentionDays } from "aws-cdk-lib/aws-logs";
 import type { Construct } from "constructs";
-import { load } from "js-yaml";
-import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { EMBEDDING_DIMENSIONS } from "../functions/shared/types";
+import { ApiDomain } from "./constructs/api-domain";
+import { ImageStore } from "./constructs/image-store";
+import { UserDirectory } from "./constructs/user-directory";
 import { VectorIndex } from "./constructs/vector-index";
 import { lambdaBundling } from "./lambda-defaults";
+import { loadApiDefinition } from "./openapi";
+import type { SiteDomain, StageName } from "./stage-config";
 
-export type StageName = "dev" | "prod";
+export type { StageName } from "./stage-config";
 
 export interface RecipecatalogStackProps extends StackProps {
   readonly stage: StageName;
   readonly embeddingModelId?: string;
+  /**
+   * The site domain. The API gets the `api.` name under it. A stage with no
+   * domain (a personal sandbox) serves the API at its API Gateway address.
+   */
+  readonly domain?: SiteDomain;
 }
 
 export const DEFAULT_EMBEDDING_MODEL_ID = "amazon.titan-embed-text-v2:0";
@@ -38,8 +46,10 @@ export const DEFAULT_EMBEDDING_MODEL_ID = "amazon.titan-embed-text-v2:0";
 const VECTOR_INDEX_NAME = "RecipeEmbeddingIndexV3";
 const VECTOR_ATTRIBUTE_NAME = "embedding";
 const LIST_INDEX_NAME = "RecipeListIndex";
-// Everything a list item needs except the embedding, which stays out of the
-// GSI so the heavy vectors are never duplicated into it.
+// The list reads recipe ids from this index and loads the items from the
+// table, so that a new recipe attribute needs no index change. The projection
+// stays as it was created: an index is replaced, never edited, and the table
+// takes one index operation per deployment.
 const LIST_INDEX_PROJECTED_ATTRIBUTES = [
   "cuisine",
   "description",
@@ -56,42 +66,26 @@ const LIST_INDEX_PROJECTED_ATTRIBUTES = [
 const DEFAULT_SIMILARITY_THRESHOLD = "0.15";
 const LAMBDA_MEMORY_MB = 256;
 const LAMBDA_TIMEOUT_SECONDS = 15;
-const STAGE_THROTTLE_RATE = 20;
-const STAGE_THROTTLE_BURST = 40;
-const USAGE_PLAN_THROTTLE_RATE = 10;
-const USAGE_PLAN_THROTTLE_BURST = 20;
-const USAGE_PLAN_DAILY_QUOTA = 10_000;
-
-const substitutePlaceholders = (
-  node: unknown,
-  replacements: Record<string, string>,
-): unknown => {
-  if (typeof node === "string") {
-    return Object.entries(replacements).reduce(
-      (value, [placeholder, replacement]) =>
-        value.split(placeholder).join(replacement),
-      node,
-    );
-  }
-  if (Array.isArray(node)) {
-    return node.map((item) => substitutePlaceholders(item, replacements));
-  }
-  if (typeof node === "object" && node !== null) {
-    return Object.fromEntries(
-      Object.entries(node).map(([key, value]) => [
-        key,
-        substitutePlaceholders(value, replacements),
-      ]),
-    );
-  }
-  return node;
-};
+// The read operations are public, so these limits are the only brake on an
+// anonymous caller. The search limit is lower because every search calls
+// Bedrock for an embedding.
+const STAGE_THROTTLE_RATE = 50;
+const STAGE_THROTTLE_BURST = 100;
+const SEARCH_THROTTLE_RATE = 10;
+const SEARCH_THROTTLE_BURST = 20;
+const SEARCH_METHOD = "/recipes/search/POST";
+const API_STAGE_NAME = "prod";
 
 export class RecipecatalogStack extends Stack {
+  /** The API Gateway stage URL. It exists in every stage. */
   readonly apiUrl: CfnOutput;
-  readonly apiKeyId: CfnOutput;
+  /** The URL that clients use: the custom domain when the stage has one. */
+  readonly apiBaseUrl: CfnOutput;
   readonly graphqlUrl: CfnOutput;
   readonly graphqlApiId: CfnOutput;
+  readonly userPoolId: CfnOutput;
+  readonly userPoolClientId: CfnOutput;
+  readonly imagesBaseUrl: CfnOutput;
 
   constructor(scope: Construct, id: string, props: RecipecatalogStackProps) {
     super(scope, id, props);
@@ -103,6 +97,8 @@ export class RecipecatalogStack extends Stack {
       : RetentionDays.TWO_WEEKS;
     const embeddingModelId =
       props.embeddingModelId ?? DEFAULT_EMBEDDING_MODEL_ID;
+    // "Dev", "Prod", or "Sandbox-<name>".
+    const environmentName = Stage.of(this)?.stageName || this.stackName;
 
     const table = new Table(this, "RecipesTable", {
       partitionKey: { name: "recipeId", type: AttributeType.STRING },
@@ -122,6 +118,34 @@ export class RecipecatalogStack extends Stack {
       sortKey: { name: "name", type: AttributeType.STRING },
       projectionType: ProjectionType.INCLUDE,
       nonKeyAttributes: LIST_INDEX_PROJECTED_ATTRIBUTES,
+    });
+
+    // Comments, ratings, and the recipes-of-a-user pointers. They live in a
+    // second table so that the recipes table needs no new index: each access
+    // pattern here is a Query on the partition key.
+    //   RECIPE#<recipeId> / COMMENT#<uuidv7>   one comment, newest last
+    //   RECIPE#<recipeId> / RATING#<userId>    one rating per user and recipe
+    //   USER#<userId>     / RECIPE#<recipeId>  one recipe that the user owns
+    const communityTable = new Table(this, "CommunityTable", {
+      partitionKey: { name: "pk", type: AttributeType.STRING },
+      sortKey: { name: "sk", type: AttributeType.STRING },
+      billingMode: BillingMode.PAY_PER_REQUEST,
+      removalPolicy,
+      deletionProtection: isProd,
+      pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: isProd },
+    });
+
+    const users = new UserDirectory(this, "Users", {
+      environmentName,
+      removalPolicy,
+      deletionProtection: isProd,
+      // Only the pipeline's validation of a non-prod stage signs in this way.
+      allowAdminPasswordSignIn: !isProd,
+    });
+
+    const images = new ImageStore(this, "Images", {
+      retain: isProd,
+      comment: `${environmentName} recipe images`,
     });
 
     const makeFunction = (
@@ -145,55 +169,85 @@ export class RecipecatalogStack extends Stack {
         }),
       });
 
+    const recipesEnv = { TABLE_NAME: table.tableName };
+    const communityEnv = { COMMUNITY_TABLE_NAME: communityTable.tableName };
     const embeddingEnv = { EMBEDDING_MODEL_ID: embeddingModelId };
-    const createRecipeFunction = makeFunction(
-      "CreateRecipeFunction",
-      "create-recipe",
-      {
-        TABLE_NAME: table.tableName,
-        ...embeddingEnv,
-      },
-    );
-    const getRecipeFunction = makeFunction("GetRecipeFunction", "get-recipe", {
-      TABLE_NAME: table.tableName,
+    const listEnv = { LIST_INDEX_NAME };
+    const searchEnv = {
+      VECTOR_INDEX_NAME,
+      SIMILARITY_THRESHOLD: DEFAULT_SIMILARITY_THRESHOLD,
+    };
+    // A function that returns recipes turns each image key into a URL.
+    const imageReadEnv = { IMAGE_BASE_URL: images.baseUrl };
+    // A function that replaces or deletes a recipe deletes its image.
+    const imageWriteEnv = { IMAGE_BUCKET_NAME: images.bucket.bucketName };
+
+    const createRecipeFunction = makeFunction("CreateRecipeFunction", "create-recipe", {
+      ...recipesEnv,
+      ...communityEnv,
+      ...embeddingEnv,
     });
-    const updateRecipeFunction = makeFunction(
-      "UpdateRecipeFunction",
-      "update-recipe",
-      {
-        TABLE_NAME: table.tableName,
-        ...embeddingEnv,
-      },
-    );
-    const deleteRecipeFunction = makeFunction(
-      "DeleteRecipeFunction",
-      "delete-recipe",
-      {
-        TABLE_NAME: table.tableName,
-      },
-    );
-    const searchRecipesFunction = makeFunction(
-      "SearchRecipesFunction",
-      "search-recipes",
-      {
-        TABLE_NAME: table.tableName,
-        ...embeddingEnv,
-        VECTOR_INDEX_NAME,
-        SIMILARITY_THRESHOLD: DEFAULT_SIMILARITY_THRESHOLD,
-      },
-    );
-    const listRecipesFunction = makeFunction(
-      "ListRecipesFunction",
-      "list-recipes",
-      {
-        TABLE_NAME: table.tableName,
-        LIST_INDEX_NAME,
-      },
-    );
+    const getRecipeFunction = makeFunction("GetRecipeFunction", "get-recipe", {
+      ...recipesEnv,
+      ...imageReadEnv,
+    });
+    const updateRecipeFunction = makeFunction("UpdateRecipeFunction", "update-recipe", {
+      ...recipesEnv,
+      ...embeddingEnv,
+      ...imageWriteEnv,
+    });
+    const deleteRecipeFunction = makeFunction("DeleteRecipeFunction", "delete-recipe", {
+      ...recipesEnv,
+      ...communityEnv,
+      ...imageWriteEnv,
+    });
+    const searchRecipesFunction = makeFunction("SearchRecipesFunction", "search-recipes", {
+      ...recipesEnv,
+      ...embeddingEnv,
+      ...searchEnv,
+      ...imageReadEnv,
+    });
+    const listRecipesFunction = makeFunction("ListRecipesFunction", "list-recipes", {
+      ...recipesEnv,
+      ...listEnv,
+      ...imageReadEnv,
+    });
+    const listCommentsFunction = makeFunction("ListCommentsFunction", "list-comments", {
+      ...communityEnv,
+    });
+    const createCommentFunction = makeFunction("CreateCommentFunction", "create-comment", {
+      ...recipesEnv,
+      ...communityEnv,
+    });
+    const deleteCommentFunction = makeFunction("DeleteCommentFunction", "delete-comment", {
+      ...communityEnv,
+    });
+    const getRatingFunction = makeFunction("GetRatingFunction", "get-rating", {
+      ...communityEnv,
+    });
+    const putRatingFunction = makeFunction("PutRatingFunction", "put-rating", {
+      ...recipesEnv,
+      ...communityEnv,
+    });
+    const createUploadFunction = makeFunction("CreateUploadFunction", "create-upload", {
+      ...imageWriteEnv,
+    });
+    const listMyRecipesFunction = makeFunction("ListMyRecipesFunction", "list-my-recipes", {
+      ...recipesEnv,
+      ...communityEnv,
+      ...imageReadEnv,
+    });
 
     // Explicit least-privilege statements instead of the broad grant* bundles.
     // Note the empty account field: foundation models are account-less.
     const bedrockModelArn = `arn:${this.partition}:bedrock:${this.region}::foundation-model/${embeddingModelId}`;
+    const recipes = table.tableArn;
+    const community = communityTable.tableArn;
+    // Query against a GSI authorizes on the index ARN, not the table ARN.
+    const listIndex = `${table.tableArn}/index/${LIST_INDEX_NAME}`;
+    // SearchVectors is its own IAM action; grantReadData does not include it.
+    const vectorSearch = [table.tableArn, `${table.tableArn}/index/*`];
+    const uploads = images.uploadsArn;
     const grant = (
       fn: NodejsFunction,
       actions: string[],
@@ -201,25 +255,48 @@ export class RecipecatalogStack extends Stack {
     ): void => {
       fn.addToRolePolicy(new PolicyStatement({ actions, resources }));
     };
-    grant(createRecipeFunction, ["dynamodb:PutItem"], [table.tableArn]);
+
+    // A transaction authorizes each of its items separately: the action of
+    // the item (PutItem, UpdateItem, ConditionCheckItem) on the table of the
+    // item. No function needs a dynamodb:TransactWriteItems permission.
+    grant(createRecipeFunction, ["dynamodb:PutItem"], [recipes, community]);
     grant(createRecipeFunction, ["bedrock:InvokeModel"], [bedrockModelArn]);
-    grant(getRecipeFunction, ["dynamodb:GetItem"], [table.tableArn]);
-    grant(updateRecipeFunction, ["dynamodb:PutItem"], [table.tableArn]);
+
+    grant(getRecipeFunction, ["dynamodb:GetItem"], [recipes]);
+
+    grant(updateRecipeFunction, ["dynamodb:UpdateItem"], [recipes]);
     grant(updateRecipeFunction, ["bedrock:InvokeModel"], [bedrockModelArn]);
-    grant(deleteRecipeFunction, ["dynamodb:DeleteItem"], [table.tableArn]);
-    // SearchVectors is a new IAM action; grantReadData does not include it.
-    grant(
-      searchRecipesFunction,
-      ["dynamodb:SearchVectors"],
-      [table.tableArn, `${table.tableArn}/index/*`],
-    );
+    grant(updateRecipeFunction, ["s3:DeleteObject"], [uploads]);
+
+    grant(deleteRecipeFunction, ["dynamodb:DeleteItem"], [recipes, community]);
+    grant(deleteRecipeFunction, ["dynamodb:Query", "dynamodb:BatchWriteItem"], [community]);
+    grant(deleteRecipeFunction, ["s3:DeleteObject"], [uploads]);
+
+    grant(searchRecipesFunction, ["dynamodb:SearchVectors"], vectorSearch);
     grant(searchRecipesFunction, ["bedrock:InvokeModel"], [bedrockModelArn]);
-    // Query against a GSI authorizes on the index ARN, not the table ARN.
-    grant(
-      listRecipesFunction,
-      ["dynamodb:Query"],
-      [`${table.tableArn}/index/${LIST_INDEX_NAME}`],
-    );
+
+    grant(listRecipesFunction, ["dynamodb:Query"], [listIndex]);
+    grant(listRecipesFunction, ["dynamodb:BatchGetItem"], [recipes]);
+
+    grant(listCommentsFunction, ["dynamodb:Query"], [community]);
+
+    grant(createCommentFunction, ["dynamodb:ConditionCheckItem"], [recipes]);
+    grant(createCommentFunction, ["dynamodb:PutItem"], [community]);
+
+    grant(deleteCommentFunction, ["dynamodb:DeleteItem"], [community]);
+
+    grant(getRatingFunction, ["dynamodb:GetItem"], [community]);
+
+    grant(putRatingFunction, ["dynamodb:GetItem"], [recipes, community]);
+    grant(putRatingFunction, ["dynamodb:PutItem"], [community]);
+    grant(putRatingFunction, ["dynamodb:UpdateItem"], [recipes]);
+
+    // The function signs a POST policy. S3 checks the upload against the
+    // permissions of the signer, so the signer needs PutObject on the prefix.
+    grant(createUploadFunction, ["s3:PutObject"], [uploads]);
+
+    grant(listMyRecipesFunction, ["dynamodb:Query"], [community]);
+    grant(listMyRecipesFunction, ["dynamodb:BatchGetItem"], [recipes]);
 
     // The table resource declares the index (CloudFormation `VectorIndexes`).
     // The construct also holds the deployment until the index is ready.
@@ -247,92 +324,97 @@ export class RecipecatalogStack extends Stack {
     // SearchVectors fails until the backfill ends.
     searchRecipesFunction.node.addDependency(vectorIndex);
 
-    const openApiPath = fileURLToPath(
-      new URL("../openapi/openapi.yaml", import.meta.url),
-    );
-    const definition = substitutePlaceholders(
-      load(readFileSync(openApiPath, "utf8")),
-      {
-        "${Partition}": this.partition,
-        "${Region}": this.region,
-        "${CreateRecipeFunctionArn}": createRecipeFunction.functionArn,
-        "${GetRecipeFunctionArn}": getRecipeFunction.functionArn,
-        "${UpdateRecipeFunctionArn}": updateRecipeFunction.functionArn,
-        "${DeleteRecipeFunctionArn}": deleteRecipeFunction.functionArn,
-        "${SearchRecipesFunctionArn}": searchRecipesFunction.functionArn,
-        "${ListRecipesFunctionArn}": listRecipesFunction.functionArn,
-      },
-    );
+    // Each REST operation names its function with a placeholder in the
+    // contract. The key here is the placeholder name without `${...}`.
+    const restFunctions: Record<string, NodejsFunction> = {
+      CreateRecipeFunctionArn: createRecipeFunction,
+      GetRecipeFunctionArn: getRecipeFunction,
+      UpdateRecipeFunctionArn: updateRecipeFunction,
+      DeleteRecipeFunctionArn: deleteRecipeFunction,
+      SearchRecipesFunctionArn: searchRecipesFunction,
+      ListRecipesFunctionArn: listRecipesFunction,
+      ListCommentsFunctionArn: listCommentsFunction,
+      CreateCommentFunctionArn: createCommentFunction,
+      DeleteCommentFunctionArn: deleteCommentFunction,
+      GetRatingFunctionArn: getRatingFunction,
+      PutRatingFunctionArn: putRatingFunction,
+      CreateUploadFunctionArn: createUploadFunction,
+      ListMyRecipesFunctionArn: listMyRecipesFunction,
+    };
+    const definition = loadApiDefinition({
+      "${Partition}": this.partition,
+      "${Region}": this.region,
+      // The Cognito authorizer of the contract checks tokens of this pool.
+      "${UserPoolArn}": users.userPool.userPoolArn,
+      ...Object.fromEntries(
+        Object.entries(restFunctions).map(([placeholder, fn]) => [
+          `\${${placeholder}}`,
+          fn.functionArn,
+        ]),
+      ),
+    });
 
     const api = new SpecRestApi(this, "RecipeApi", {
       apiDefinition: ApiDefinition.fromInline(definition),
       deployOptions: {
-        stageName: "prod",
+        stageName: API_STAGE_NAME,
         throttlingRateLimit: STAGE_THROTTLE_RATE,
         throttlingBurstLimit: STAGE_THROTTLE_BURST,
+        methodOptions: {
+          [SEARCH_METHOD]: {
+            throttlingRateLimit: SEARCH_THROTTLE_RATE,
+            throttlingBurstLimit: SEARCH_THROTTLE_BURST,
+          },
+        },
       },
     });
 
     // SpecRestApi does not wire invoke permissions for the integrations.
-    for (const fn of [
-      createRecipeFunction,
-      getRecipeFunction,
-      updateRecipeFunction,
-      deleteRecipeFunction,
-      searchRecipesFunction,
-      listRecipesFunction,
-    ]) {
+    for (const fn of Object.values(restFunctions)) {
       fn.addPermission("ApiInvoke", {
         principal: new ServicePrincipal("apigateway.amazonaws.com"),
         sourceArn: api.arnForExecuteApi("*"),
       });
     }
 
-    const apiKey = api.addApiKey("ApiKey");
-    const usagePlan = api.addUsagePlan("UsagePlan", {
-      throttle: {
-        rateLimit: USAGE_PLAN_THROTTLE_RATE,
-        burstLimit: USAGE_PLAN_THROTTLE_BURST,
-      },
-      quota: { limit: USAGE_PLAN_DAILY_QUOTA, period: Period.DAY },
-    });
-    usagePlan.addApiKey(apiKey);
-    usagePlan.addApiStage({ stage: api.deploymentStage });
-
     // A fresh stack must not serve traffic before the vector index exists.
     api.latestDeployment?.node.addDependency(vectorIndex);
     api.deploymentStage.node.addDependency(vectorIndex);
 
-    // ---- GraphQL API: the same six operations behind AppSync ----
+    const apiDomain = props.domain
+      ? new ApiDomain(this, "ApiDomain", { api, site: props.domain })
+      : undefined;
+
+    // ---- GraphQL API: the six catalog operations behind AppSync ----
     // A single "lambdalith" data source serves every field; the function's
-    // registry dispatches on Query/Mutation + fieldName. Its IAM role is the
-    // union of the six cores' permissions: still exact actions, still scoped
-    // to this table, but without the REST side's per-endpoint isolation.
+    // registry dispatches on Query/Mutation + fieldName. This transport is
+    // the curator path: its API key is not a user, so a recipe that it creates
+    // has no owner, and it can change or delete any recipe. Its IAM role is
+    // the union of what the six cores need on that path: still exact actions,
+    // still scoped to the resources of this stack.
     const appsyncFunction = makeFunction("AppSyncResolverFunction", "appsync", {
-      TABLE_NAME: table.tableName,
+      ...recipesEnv,
+      ...communityEnv,
       ...embeddingEnv,
-      VECTOR_INDEX_NAME,
-      SIMILARITY_THRESHOLD: DEFAULT_SIMILARITY_THRESHOLD,
-      LIST_INDEX_NAME,
+      ...searchEnv,
+      ...listEnv,
+      ...imageReadEnv,
+      ...imageWriteEnv,
     });
     // Same reason as the search function: wait for the vector index.
     appsyncFunction.node.addDependency(vectorIndex);
     grant(
       appsyncFunction,
-      ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"],
-      [table.tableArn],
+      ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:BatchGetItem"],
+      [recipes],
     );
-    grant(
-      appsyncFunction,
-      ["dynamodb:Query"],
-      [`${table.tableArn}/index/${LIST_INDEX_NAME}`],
-    );
-    grant(
-      appsyncFunction,
-      ["dynamodb:SearchVectors"],
-      [table.tableArn, `${table.tableArn}/index/*`],
-    );
+    // A deleted recipe takes its owner pointer, comments, and ratings with it.
+    grant(appsyncFunction, ["dynamodb:DeleteItem"], [recipes, community]);
+    grant(appsyncFunction, ["dynamodb:BatchWriteItem"], [community]);
+    grant(appsyncFunction, ["dynamodb:Query"], [listIndex, community]);
+    grant(appsyncFunction, ["dynamodb:SearchVectors"], vectorSearch);
     grant(appsyncFunction, ["bedrock:InvokeModel"], [bedrockModelArn]);
+    grant(appsyncFunction, ["s3:DeleteObject"], [uploads]);
 
     const graphqlApi = new GraphqlApi(this, "RecipeGraphqlApi", {
       name: `${this.stackName}-graphql`,
@@ -393,12 +475,23 @@ export class RecipecatalogStack extends Stack {
 
     this.apiUrl = new CfnOutput(this, "ApiUrl", {
       value: api.url,
-      description: "Base URL of the deployed API stage",
+      description: "API Gateway stage URL of the REST API",
     });
-    this.apiKeyId = new CfnOutput(this, "ApiKeyId", {
-      value: apiKey.keyId,
-      description:
-        "API key id; fetch the value with aws apigateway get-api-key --include-value",
+    this.apiBaseUrl = new CfnOutput(this, "ApiBaseUrl", {
+      value: apiDomain?.baseUrl ?? api.url,
+      description: "Base URL of the REST API for clients (the custom domain when there is one)",
+    });
+    this.userPoolId = new CfnOutput(this, "UserPoolId", {
+      value: users.userPool.userPoolId,
+      description: "Cognito user pool of the people who sign in",
+    });
+    this.userPoolClientId = new CfnOutput(this, "UserPoolClientId", {
+      value: users.webClient.userPoolClientId,
+      description: "Public app client of the user pool (no secret)",
+    });
+    this.imagesBaseUrl = new CfnOutput(this, "ImagesBaseUrl", {
+      value: images.baseUrl,
+      description: "Base URL of the recipe image distribution",
     });
   }
 }

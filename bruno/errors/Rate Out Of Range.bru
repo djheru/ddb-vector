@@ -1,0 +1,21 @@
+meta {
+  name: Rate Out Of Range
+  type: http
+  seq: 9
+}
+
+put {
+  url: {{baseUrl}}/recipes/8f1e4a5e-7c3d-4b2a-9e6f-013579bdf246/rating
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "rating": 6
+  }
+}
+
+assert {
+  res.status: eq 400
+}

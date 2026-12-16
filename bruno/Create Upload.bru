@@ -1,0 +1,31 @@
+meta {
+  name: Create Upload
+  type: http
+  seq: 12
+}
+
+post {
+  url: {{baseUrl}}/uploads
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "contentType": "image/jpeg"
+  }
+}
+
+assert {
+  res.status: eq 201
+  res.body.imageKey: isDefined
+  res.body.uploadUrl: isDefined
+  res.body.fields: isDefined
+  res.body.maxBytes: eq 5242880
+}
+
+docs {
+  The response is a ticket for one upload. Send a multipart POST to
+  `uploadUrl` with every entry of `fields` and then the file in a field named
+  `file`. Put the returned `imageKey` in a recipe to attach the image.
+}

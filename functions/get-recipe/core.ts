@@ -1,6 +1,7 @@
 import { DynamoDBClient, GetItemCommand } from "@aws-sdk/client-dynamodb";
 import { unmarshall } from "@aws-sdk/util-dynamodb";
 import { logInfo, requireEnv } from "../shared/http";
+import { toRecipeView } from "../shared/recipe-view";
 import { notFoundFailure, success, validationFailure } from "../shared/results";
 import type { CoreResult } from "../shared/results";
 import { UUID_PATTERN } from "../shared/types";
@@ -18,6 +19,8 @@ export const getRecipe = async (
     new GetItemCommand({
       TableName: requireEnv("TABLE_NAME"),
       Key: { recipeId: { S: recipeId } },
+      // The page that follows a save reads the recipe again at once.
+      ConsistentRead: true,
     }),
   );
 
@@ -26,9 +29,9 @@ export const getRecipe = async (
     return notFoundFailure("Recipe not found");
   }
 
-  const recipe = unmarshall(output.Item);
-  // GetItem returns the stored vector; it must never reach the client.
-  delete recipe.embedding;
+  // GetItem returns the stored vector; the view removes it, so it never
+  // reaches the client.
+  const recipe = toRecipeView(unmarshall(output.Item));
 
   logInfo("recipe fetched", { recipeId });
   return success(recipe);

@@ -1,6 +1,7 @@
 import { App } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { describe, expect, it } from "vitest";
+import { AppStage } from "../lib/app-stage";
 import { PipelineStack } from "../lib/pipeline-stack";
 
 const TEST_ENV = { account: "111111111111", region: "us-east-1" };
@@ -28,6 +29,49 @@ interface PipelineResource {
     }[];
   };
 }
+
+interface PolicyStatementJson {
+  Action?: string | string[];
+  Resource?: unknown;
+  Condition?: Record<string, Record<string, unknown>>;
+}
+
+/** Every statement of every inline policy in the pipeline stack. */
+const allStatements = (): PolicyStatementJson[] =>
+  Object.values(
+    template.findResources("AWS::IAM::Policy") as Record<
+      string,
+      { Properties?: { PolicyDocument?: { Statement?: PolicyStatementJson[] } } }
+    >,
+  ).flatMap((policy) => policy.Properties?.PolicyDocument?.Statement ?? []);
+
+const actionsOf = (statement: PolicyStatementJson): string[] =>
+  Array.isArray(statement.Action) ? statement.Action : [statement.Action ?? ""];
+
+/** The build commands of the ValidateDev project, as the shell receives them. */
+const validateDevCommands = (): string[] => {
+  const projects = template.findResources("AWS::CodeBuild::Project") as Record<
+    string,
+    { Properties?: { Source?: { BuildSpec?: unknown } } }
+  >;
+  const commandLists = Object.values(projects).map((project) => {
+    const spec = project.Properties?.Source?.BuildSpec;
+    if (typeof spec !== "string") return [];
+    const parsed = JSON.parse(spec) as { phases?: { build?: { commands?: string[] } } };
+    return parsed.phases?.build?.commands ?? [];
+  });
+  const commands = commandLists.find((list) =>
+    list.some((command) => command.includes("scripts/smoke.ts")),
+  );
+  if (!commands) throw new Error("No project runs the smoke script");
+  return commands;
+};
+
+const stageOf = (name: string): AppStage => {
+  const stage = stack.node.tryFindChild(name);
+  if (!(stage instanceof AppStage)) throw new Error(`The pipeline has no ${name} stage`);
+  return stage;
+};
 
 const pipelineResource = (): PipelineResource => {
   const pipelines = template.findResources(
@@ -72,7 +116,82 @@ describe("pipeline stack", () => {
     expect(projects).toContain("schemathesis==3.39.16");
     expect(projects).toContain("--exclude-checks ignored_auth");
     expect(projects).toContain("scripts/smoke.ts");
-    expect(projects).toContain("get-api-key");
+  });
+
+  it("runs the smoke script and Schemathesis as two short-lived test users", () => {
+    const projects = JSON.stringify(
+      template.findResources("AWS::CodeBuild::Project"),
+    );
+    // The wrapper creates the users, runs the commands, and deletes the users
+    // even when a command fails.
+    expect(projects).toContain("scripts/with-test-users.ts");
+    // Single quotes: the wrapper's shell expands the token, not the build log.
+    expect(projects).toContain("Authorization: $ID_TOKEN");
+  });
+
+  it("reads no REST API key: the REST API has none", () => {
+    const projects = JSON.stringify(
+      template.findResources("AWS::CodeBuild::Project"),
+    );
+    expect(projects).not.toContain("get-api-key");
+    expect(projects).not.toContain("x-api-key: $API_KEY");
+    const actions = allStatements().flatMap(actionsOf);
+    expect(actions).not.toContain("apigateway:GET");
+  });
+
+  it("waits for the routes on the newest protected route, which answers 401 with no token", () => {
+    const poll = validateDevCommands().find((command) => command.includes("route propagation"));
+    expect(poll).toContain('"${API_URL}me/recipes"');
+    expect(poll).toContain('= "401" ] && break');
+    // The poll is bounded: it cannot hold the pipeline when the API is broken.
+    expect(poll).toContain("seq 1 30");
+  });
+
+  it("passes the Schemathesis command to the wrapper in single quotes", () => {
+    const wrapped = validateDevCommands().find((command) =>
+      command.includes("scripts/with-test-users.ts"),
+    );
+    expect(wrapped).toMatch(
+      /^npx tsx scripts\/with-test-users\.ts 'npx tsx scripts\/smoke\.ts' 'schemathesis run .* openapi\/openapi\.yaml'$/,
+    );
+    // A single quote inside the command would end the quoting early.
+    expect(wrapped?.split("'")).toHaveLength(5);
+    expect(wrapped).toContain('--base-url "$API_URL" -H "Authorization: $ID_TOKEN"');
+  });
+
+  it("lets ValidateDev manage test users only in the user pool with the Dev tag", () => {
+    const statements = allStatements().filter((statement) =>
+      actionsOf(statement).some((action) => action.startsWith("cognito-idp:")),
+    );
+    expect(statements).toHaveLength(1);
+    const [statement] = statements;
+    expect(actionsOf(statement!).sort()).toEqual([
+      "cognito-idp:AdminCreateUser",
+      "cognito-idp:AdminDeleteUser",
+      "cognito-idp:AdminInitiateAuth",
+      "cognito-idp:AdminSetUserPassword",
+    ]);
+    expect(JSON.stringify(statement!.Resource)).toContain(":userpool/*");
+    expect(statement!.Condition).toEqual({
+      StringEquals: { "aws:ResourceTag/recipecatalog:environment": "Dev" },
+    });
+  });
+
+  it("gives Dev and Prod their own site domains", () => {
+    Template.fromStack(stageOf("Dev").stack).hasResourceProperties(
+      "AWS::ApiGateway::DomainName",
+      { DomainName: "api.recipes-dev.philipdamra.dev" },
+    );
+    Template.fromStack(stageOf("Prod").stack).hasResourceProperties(
+      "AWS::ApiGateway::DomainName",
+      { DomainName: "api.recipes.philipdamra.dev" },
+    );
+    Template.fromStack(stageOf("Dev").webStack).hasResourceProperties("AWS::Amplify::Domain", {
+      DomainName: "recipes-dev.philipdamra.dev",
+    });
+    Template.fromStack(stageOf("Prod").webStack).hasResourceProperties("AWS::Amplify::Domain", {
+      DomainName: "recipes.philipdamra.dev",
+    });
   });
 
   it("selects the Node 24 runtime in every CodeBuild project", () => {
@@ -106,12 +225,6 @@ describe("pipeline stack", () => {
         `project ${id} is not on the AL2023 host kernel`,
       ).toBe("LINUX_KERNEL_6");
     }
-  });
-
-  it("grants ValidateDev apigateway:GET on api keys only", () => {
-    const policies = JSON.stringify(template.findResources("AWS::IAM::Policy"));
-    expect(policies).toContain("apigateway:GET");
-    expect(policies).toContain("/apikeys/*");
   });
 
   it("uses no cross-account KMS keys", () => {
