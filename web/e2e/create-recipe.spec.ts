@@ -162,7 +162,7 @@ test.describe("add a recipe", () => {
     expect(await sentPhotos()).toEqual([{ type: "image/png", ...SMALL_PHOTO }]);
   });
 
-  test("publishes with no photo, and the page shows a cover for the cuisine", async ({ page, api }) => {
+  test("publishes with no photo, and the page shows a cover of colour and type", async ({ page, api }) => {
     await page.goto("/recipes/new");
     await fillRecipe(page);
     await page.getByRole("button", { name: "Publish recipe" }).click();
@@ -170,7 +170,10 @@ test.describe("add a recipe", () => {
     await expect(page).toHaveURL("/recipes/weeknight-dal-tadka-1");
     expect(api.lastRequest("POST", "/recipes")?.body).not.toHaveProperty("imageKey");
     expect(api.lastRequest("POST", "/uploads")).toBeUndefined();
-    await expect(page.getByText("The photo is a cover for Indian recipes.", { exact: false })).toBeVisible();
+    const hero = page.getByRole("article").locator("header");
+    await expect(hero.locator("[data-cover]")).toHaveText("W");
+    await expect(hero.locator("img")).toHaveCount(0);
+    await expect(page.getByText("This recipe has no photo yet.", { exact: false })).toBeVisible();
   });
 
   test("takes a chosen photo off again before publishing", async ({ page, api }) => {

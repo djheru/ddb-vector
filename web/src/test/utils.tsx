@@ -65,6 +65,7 @@ export type FakeAuth = { [Name in keyof AuthClient]: Mock<AuthClient[Name]> };
 
 const API_METHODS = [
   "listRecipes",
+  "listCuisines",
   "getRecipe",
   "searchRecipes",
   "listComments",

@@ -2,6 +2,8 @@ import { createApiError, fallbackMessage, kindForStatus } from "./errors";
 import type {
   Comment,
   ListCommentsResponse,
+  ListCuisinesResponse,
+  ListRecipesParams,
   ListRecipesResponse,
   MessageResponse,
   MyRatingResponse,
@@ -25,7 +27,8 @@ export interface ApiClientOptions {
 }
 
 export interface ApiClient {
-  listRecipes(params?: PageParams): Promise<ListRecipesResponse>;
+  listRecipes(params?: ListRecipesParams): Promise<ListRecipesResponse>;
+  listCuisines(): Promise<ListCuisinesResponse>;
   getRecipe(recipeId: string): Promise<Recipe>;
   searchRecipes(input: SearchInput): Promise<SearchResponse>;
   listComments(recipeId: string, params?: PageParams): Promise<ListCommentsResponse>;
@@ -42,8 +45,10 @@ export interface ApiClient {
 
 type HttpMethod = "GET" | "POST" | "PUT" | "DELETE";
 
+type QueryValue = string | number | readonly string[] | undefined;
+
 interface RequestOptions {
-  readonly query?: PageParams;
+  readonly query?: Readonly<Record<string, QueryValue>>;
   readonly body?: unknown;
   /** True for operations behind the Cognito authorizer. */
   readonly auth?: boolean;
@@ -69,11 +74,24 @@ const messageFromPayload = (payload: unknown): string | undefined => {
   return undefined;
 };
 
-const toQueryString = (query: PageParams | undefined): string => {
+const LIST_SEPARATOR = ",";
+
+/**
+ * Writes the parameters in the order of the object. A list is one
+ * comma-separated value (`style: form`, `explode: false` in the contract). A
+ * missing value and an empty list are left out.
+ */
+const toQueryString = (query: RequestOptions["query"]): string => {
   if (!query) return "";
   const params = new URLSearchParams();
-  if (query.pageSize !== undefined) params.set("pageSize", String(query.pageSize));
-  if (query.cursor !== undefined) params.set("cursor", query.cursor);
+  for (const [name, value] of Object.entries(query)) {
+    if (value === undefined) continue;
+    if (typeof value === "string" || typeof value === "number") {
+      params.set(name, String(value));
+      continue;
+    }
+    if (value.length > 0) params.set(name, value.join(LIST_SEPARATOR));
+  }
   const text = params.toString();
   return text === "" ? "" : `?${text}`;
 };
@@ -120,11 +138,12 @@ export const createApiClient = (options: ApiClientOptions): ApiClient => {
   const recipePath = (recipeId: string): string => `/recipes/${encodeURIComponent(recipeId)}`;
 
   return {
-    listRecipes: (params) => request("GET", "/recipes", { query: params }),
+    listRecipes: (params) => request("GET", "/recipes", { query: { ...params } }),
+    listCuisines: () => request("GET", "/cuisines"),
     getRecipe: (recipeId) => request("GET", recipePath(recipeId)),
     searchRecipes: (input) => request("POST", "/recipes/search", { body: input }),
     listComments: (recipeId, params) =>
-      request("GET", `${recipePath(recipeId)}/comments`, { query: params }),
+      request("GET", `${recipePath(recipeId)}/comments`, { query: { ...params } }),
     createRecipe: (input) => request("POST", "/recipes", { body: input, auth: true }),
     updateRecipe: (recipeId, input) =>
       request("PUT", recipePath(recipeId), { body: input, auth: true }),
@@ -140,6 +159,7 @@ export const createApiClient = (options: ApiClientOptions): ApiClient => {
       request("PUT", `${recipePath(recipeId)}/rating`, { body: { rating }, auth: true }),
     createUpload: (contentType) =>
       request("POST", "/uploads", { body: { contentType }, auth: true }),
-    listMyRecipes: (params) => request("GET", "/me/recipes", { query: params, auth: true }),
+    listMyRecipes: (params) =>
+      request("GET", "/me/recipes", { query: { ...params }, auth: true }),
   };
 };

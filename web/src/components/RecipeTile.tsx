@@ -12,11 +12,16 @@ interface RecipeTileProps {
   readonly className?: string;
   /** The first row of a page loads its photos at once. */
   readonly eager?: boolean;
+  /** The level of the name, so the outline of each page has no gap. */
+  readonly headingLevel?: 2 | 3;
 }
 
+const HEADING_TAG = { 2: "h2", 3: "h3" } as const;
+
 /** A recipe as a cover: the photo carries the name, and one quiet line sits under it. */
-export const RecipeTile = ({ recipe, className, eager }: RecipeTileProps) => {
+export const RecipeTile = ({ recipe, className, eager, headingLevel = 3 }: RecipeTileProps) => {
   const minutes = totalMinutes(recipe);
+  const Heading = HEADING_TAG[headingLevel];
   return (
     // `relative` keeps the screen-reader-only text inside the tile. Without it, a
     // sideways scroller does not clip that text and the page grows wider.
@@ -39,9 +44,9 @@ export const RecipeTile = ({ recipe, className, eager }: RecipeTileProps) => {
             {cuisineLabel(recipe.cuisine)}
           </span>
         )}
-        <h3 className="absolute inset-x-0 bottom-0 line-clamp-3 p-4 text-[1.375rem] leading-[1.15] text-rail-text sm:text-2xl">
+        <Heading className="absolute inset-x-0 bottom-0 line-clamp-3 p-4 text-[1.375rem] leading-[1.15] text-rail-text sm:text-2xl">
           {recipe.name}
-        </h3>
+        </Heading>
       </Link>
       {/* A tile with no ratings says nothing about them. The recipe page invites the first one. */}
       <p className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-sm text-ink-soft">

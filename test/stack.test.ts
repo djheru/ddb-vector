@@ -254,6 +254,7 @@ const EXPECTED_ACTIONS: Record<string, string[]> = {
   ],
   SearchRecipesFunction: ["bedrock:InvokeModel", "dynamodb:SearchVectors"],
   ListRecipesFunction: ["dynamodb:BatchGetItem", "dynamodb:Query"],
+  ListCuisinesFunction: ["dynamodb:Query"],
   ListCommentsFunction: ["dynamodb:Query"],
   CreateCommentFunction: ["dynamodb:ConditionCheckItem", "dynamodb:PutItem"],
   DeleteCommentFunction: ["dynamodb:DeleteItem"],
@@ -538,7 +539,13 @@ interface OperationJson {
 }
 
 const HTTP_METHODS = ["get", "post", "put", "delete"];
-const PUBLIC_OPERATIONS = ["getRecipe", "listComments", "listRecipes", "searchRecipes"];
+const PUBLIC_OPERATIONS = [
+  "getRecipe",
+  "listComments",
+  "listCuisines",
+  "listRecipes",
+  "searchRecipes",
+];
 const PROTECTED_OPERATIONS = [
   "createComment",
   "createRecipe",
@@ -583,7 +590,7 @@ describe("API", () => {
     });
   });
 
-  it("leaves the four read operations public", () => {
+  it("leaves the five read operations public", () => {
     const publicOperations = operations
       .filter((operation) => operation.security === undefined)
       .map((operation) => operation.operationId)
@@ -602,7 +609,7 @@ describe("API", () => {
   });
 
   it("answers the CORS preflight of every path with a mock integration and no authorizer", () => {
-    expect(Object.keys(paths).length).toBe(8);
+    expect(Object.keys(paths).length).toBe(9);
     for (const [path, methods] of Object.entries(paths)) {
       const preflight = methods.options;
       expect(preflight, `${path} has no OPTIONS method`).toBeDefined();
@@ -670,7 +677,7 @@ describe("API", () => {
       (permission) =>
         permission.Properties?.Principal === "apigateway.amazonaws.com",
     );
-    expect(apiPermissions).toHaveLength(13);
+    expect(apiPermissions).toHaveLength(14);
   });
 });
 
@@ -864,6 +871,42 @@ describe("list GSI and list function", () => {
       actionsOf([statement]).includes("dynamodb:BatchGetItem"),
     );
     expect(JSON.stringify(batchStatement?.Resource)).not.toContain("/index/");
+  });
+});
+
+describe("cuisine counts function", () => {
+  it("grants dynamodb:Query on the list index and nothing else", () => {
+    const statements = statementsForRole(dev.template, roleOf(dev.template, "ListCuisinesFunction"));
+    const dynamoStatements = statements.filter((statement) =>
+      actionsOf([statement]).some((action) => action.startsWith("dynamodb:")),
+    );
+
+    expect(dynamoStatements).toHaveLength(1);
+    const resource = JSON.stringify(dynamoStatements[0]?.Resource);
+    expect(resource).toContain("/index/RecipeListIndex");
+    expect(resource).toContain(RECIPES_TABLE_ID);
+  });
+
+  it("gives the function the table and the list index, and no image or community setting", () => {
+    const variables =
+      functionByConstructId(dev.template, "ListCuisinesFunction").fn.Properties?.Environment
+        ?.Variables ?? {};
+
+    expect(Object.keys(variables).sort()).toEqual(["LIST_INDEX_NAME", "TABLE_NAME"]);
+  });
+
+  it("serves GET /cuisines from that function with no authorizer", () => {
+    const apis = dev.template.findResources("AWS::ApiGateway::RestApi") as Record<
+      string,
+      { Properties?: { Body?: { paths?: Record<string, Record<string, OperationJson>> } } }
+    >;
+    const operation = Object.values(apis)[0]?.Properties?.Body?.paths?.["/cuisines"]?.get;
+
+    expect(operation?.operationId).toBe("listCuisines");
+    expect(operation?.security).toBeUndefined();
+    expect(JSON.stringify(operation?.["x-amazon-apigateway-integration"])).toContain(
+      functionByConstructId(dev.template, "ListCuisinesFunction").logicalId,
+    );
   });
 });
 

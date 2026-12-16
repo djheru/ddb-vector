@@ -14,14 +14,18 @@
   --color-rail: #0f2a22;
   --color-rail-raised: #183a2f;
   --color-rail-line: #2a4c40;
+  /* The edge of a control on the rail: 3:1 against rail and rail-raised. */
+  --color-rail-line-strong: #6a8a7b;
   --color-rail-text: #e9f0e7;
   --color-rail-muted: #a3b8ab;
 
   --color-paper: #eff2e9;
   --color-surface: #fbfcf8;
   --color-sunken: #e3e8dc;
+  /* A divider. It is too faint for the edge of a control. */
   --color-line: #d6ddce;
-  --color-line-strong: #aebaa6;
+  /* The edge of a field, a chip, or an outline button: 3:1 on paper, surface, and sunken. */
+  --color-line-strong: #788873;
 
   --color-ink: #14231d;
   --color-ink-soft: #3d4f47;
@@ -34,6 +38,15 @@
   --color-leaf-soft: #dcebdf;
   --color-chili: #b0301e;
   --color-chili-soft: #f7e3de;
+
+  /* Type covers for recipes with no photo. Each one carries rail-text at 4.5:1 or more. */
+  --color-cover-pine: #1f4a3a;
+  --color-cover-teal: #17494f;
+  --color-cover-night: #20364e;
+  --color-cover-aubergine: #46304d;
+  --color-cover-wine: #5b2b3a;
+  --color-cover-umber: #5a3a22;
+  --color-cover-olive: #48491f;
 
   --radius-control: 0.75rem;
   --radius-photo: 1.25rem;
@@ -145,16 +158,6 @@
       rgb(9 24 19 / 0.08) 72%,
       rgb(9 24 19 / 0) 100%
     );
-  }
-
-  /*
-   * A recipe with no photo of its own shows its cuisine's stock photo. The
-   * green wash marks it as a cover, not a picture of this dish, and makes
-   * photos from different sources read as one set.
-   */
-  .cover-wash {
-    background-image: linear-gradient(160deg, rgb(15 42 34 / 0.2), rgb(15 42 34 / 0.62));
-    mix-blend-mode: multiply;
   }
 
   .glass {

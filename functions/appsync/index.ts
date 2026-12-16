@@ -33,7 +33,15 @@ const registry = new Map<string, Resolver>([
     "Query.listRecipes",
     async (args) =>
       toEnvelope(
-        await listRecipes({ pageSize: optional(args.pageSize), cursor: optional(args.cursor) }),
+        await listRecipes({
+          pageSize: optional(args.pageSize),
+          cursor: optional(args.cursor),
+          cuisines: optional(args.cuisines),
+          excludeCuisines: optional(args.excludeCuisines),
+          maxPrepTimeMinutes: optional(args.maxPrepTimeMinutes),
+          maxCookTimeMinutes: optional(args.maxCookTimeMinutes),
+          minServings: optional(args.minServings),
+        }),
       ),
   ],
   [

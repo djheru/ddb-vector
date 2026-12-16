@@ -1,0 +1,41 @@
+meta {
+  name: List Recipes With Filters
+  type: http
+  seq: 16
+}
+
+get {
+  url: {{baseUrl}}/recipes?cuisines=mexican,thai&cuisineMode=include&maxPrepTimeMinutes=30&maxCookTimeMinutes=60&minServings=2&pageSize=10
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+}
+
+tests {
+  test("every item satisfies every filter", function () {
+    const items = res.getBody().items;
+    expect(items).to.be.an("array");
+    items.forEach(function (item) {
+      expect(["mexican", "thai"]).to.include(item.cuisine);
+      expect(item.prepTimeMinutes).to.be.at.most(30);
+      expect(item.cookTimeMinutes).to.be.at.most(60);
+      expect(item.servings).to.be.at.least(2);
+    });
+  });
+
+  test("items are ordered by name", function () {
+    const items = res.getBody().items;
+    for (let i = 1; i < items.length; i++) {
+      expect(items[i - 1].name <= items[i].name).to.equal(true);
+    }
+  });
+
+  test("items never include embeddings", function () {
+    res.getBody().items.forEach(function (item) {
+      expect(item.embedding).to.equal(undefined);
+    });
+  });
+}

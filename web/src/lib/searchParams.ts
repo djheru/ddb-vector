@@ -1,4 +1,4 @@
-import type { SearchInput } from "../api/types";
+import type { ListFilters, SearchInput } from "../api/types";
 import { isValidCuisine } from "./cuisines";
 
 /**
@@ -112,7 +112,10 @@ export const searchHref = (state: Partial<SearchState> & { q: string }): string 
   return text === "" ? "/recipes" : `/recipes?${text}`;
 };
 
-/** A search needs words. Filters alone cannot run one. */
+/**
+ * A search needs words. Filters alone cannot run one: with no words, the
+ * filters narrow the A to Z list (`toListFilters`).
+ */
 export const isSearchable = (state: SearchState): boolean => state.q.trim() !== "";
 
 export const activeFilterCount = (state: SearchState): number =>
@@ -141,5 +144,20 @@ export const toSearchRequest = (state: SearchState, cursor?: string): SearchInpu
     ...(state.maxCook !== undefined && { maxCookTimeMinutes: state.maxCook }),
     ...(state.minServings !== undefined && { minServings: state.minServings }),
     ...(cursor !== undefined && { cursor }),
+  };
+};
+
+/**
+ * The same filters for the A to Z list (`GET /recipes`). The list takes one
+ * `cuisines` value and a mode, where the search takes one of three fields.
+ */
+export const toListFilters = (state: SearchState): ListFilters => {
+  const cuisines = state.cuisineMode === "any" ? [] : normalizeCuisines(state.cuisines);
+  return {
+    ...(cuisines.length > 0 && { cuisines }),
+    ...(cuisines.length > 0 && state.cuisineMode === "exclude" && { cuisineMode: "exclude" as const }),
+    ...(state.maxPrep !== undefined && { maxPrepTimeMinutes: state.maxPrep }),
+    ...(state.maxCook !== undefined && { maxCookTimeMinutes: state.maxCook }),
+    ...(state.minServings !== undefined && { minServings: state.minServings }),
   };
 };

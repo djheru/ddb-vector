@@ -5,6 +5,7 @@ import { Stack } from "aws-cdk-lib";
 import {
   BuildSpec,
   CfnProject,
+  ComputeType,
   LinuxBuildImage,
 } from "aws-cdk-lib/aws-codebuild";
 import { PolicyStatement, Role, ServicePrincipal } from "aws-cdk-lib/aws-iam";
@@ -244,9 +245,15 @@ export class PipelineStack extends Stack {
     // setup; the Playwright image has the browsers and their system packages.
     // That image has no runtime selection: CodeBuild logs "Skipping install of
     // runtimes" for the nodejs entry of the shared build spec and goes on.
+    // Playwright starts one worker for each two CPUs, and the specs run in
+    // three browser engines and a phone profile. The default machine (2 vCPUs)
+    // gives one worker; 8 vCPUs give four, for about the same cost per run.
     const webE2e = new CodeBuildStep("WebE2E", {
       input: source,
-      buildEnvironment: { buildImage: LinuxBuildImage.fromDockerRegistry(playwrightImage()) },
+      buildEnvironment: {
+        buildImage: LinuxBuildImage.fromDockerRegistry(playwrightImage()),
+        computeType: ComputeType.LARGE,
+      },
       env: { CI: "true" },
       commands: ["npm --prefix web ci", "npm --prefix web run test:e2e"],
     });

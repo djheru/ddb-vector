@@ -53,6 +53,11 @@ paths:
         Returns a cursor-paginated list of recipes ordered by name. Pass the
         nextCursor value from a response as the cursor parameter to fetch the
         following page. Stored embedding vectors are never returned. Public.
+
+
+        The optional filters are the filters of the search, without a query
+        text. With a filter, a page can hold fewer recipes than pageSize, and
+        it can be empty. The list ends when the response has no nextCursor.
       tags:
         - Recipe
       parameters:
@@ -72,6 +77,59 @@ paths:
             minLength: 1
             maxLength: 2048
           description: Opaque pagination cursor from a previous response.
+        - name: cuisines
+          in: query
+          required: false
+          style: form
+          explode: false
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 10
+            items:
+              type: string
+              minLength: 2
+              maxLength: 100
+              pattern: '^[a-zA-Z][a-zA-Z\s\-]+$'
+          description: >-
+            One to ten cuisines, separated by commas. cuisineMode says whether
+            the list holds only these cuisines or leaves them out.
+        - name: cuisineMode
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - include
+              - exclude
+            default: include
+          description: >-
+            include returns only recipes of the cuisines; exclude leaves those
+            recipes out. It has no effect when cuisines is absent.
+        - name: maxPrepTimeMinutes
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 10080
+          description: Only recipes with prepTimeMinutes at or below this value are returned.
+        - name: maxCookTimeMinutes
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 10080
+          description: Only recipes with cookTimeMinutes at or below this value are returned.
+        - name: minServings
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+          description: Only recipes with servings at or above this value are returned.
       responses:
         '200':
           description: One page of recipes
@@ -580,6 +638,31 @@ paths:
         httpMethod: POST
         type: aws_proxy
 
+  /cuisines:
+    get:
+      summary: List the cuisines of the catalog
+      operationId: listCuisines
+      description: >-
+        Returns each cuisine that at least one listed recipe has, with its
+        number of recipes, ordered by cuisine. The counts can be up to one
+        minute old. Public.
+      tags:
+        - Recipe
+      responses:
+        '200':
+          description: The cuisines and their recipe counts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListCuisinesResponse'
+        '500':
+          $ref: '#/components/responses/unexpectedError'
+      x-amazon-apigateway-request-validator: Validate body, query string parameters, and headers
+      x-amazon-apigateway-integration:
+        uri: 'arn:${Partition}:apigateway:${Region}:lambda:path/2015-03-31/functions/${ListCuisinesFunctionArn}/invocations'
+        httpMethod: POST
+        type: aws_proxy
+
   /me/recipes:
     get:
       summary: List the caller's recipes
@@ -1050,6 +1133,30 @@ components:
         nextCursor:
           type: string
           description: Present when more recipes exist; pass it back as cursor to fetch the next page.
+
+    CuisineCount:
+      type: object
+      required:
+        - cuisine
+        - count
+      properties:
+        cuisine:
+          type: string
+          description: The cuisine as recipes store it.
+        count:
+          type: integer
+          minimum: 1
+          description: Number of listed recipes of this cuisine.
+
+    ListCuisinesResponse:
+      type: object
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/CuisineCount'
 
     CommentInput:
       type: object

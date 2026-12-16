@@ -9,6 +9,7 @@ import {
   QUERY_MAX_LENGTH,
   searchHref,
   TOP_K_DEFAULT,
+  toListFilters,
   toSearchParams,
   toSearchRequest,
 } from "./searchParams";
@@ -192,6 +193,39 @@ describe("toSearchRequest", () => {
   it("adds the cursor for the next page only", () => {
     expect(toSearchRequest(base)).not.toHaveProperty("cursor");
     expect(toSearchRequest(base, "abc")).toMatchObject({ cursor: "abc" });
+  });
+});
+
+describe("toListFilters", () => {
+  const base: SearchState = { ...EMPTY_SEARCH };
+
+  it("sends nothing for a state with no filter", () => {
+    expect(toListFilters({ ...base, q: "soup", topK: 25 })).toEqual({});
+  });
+
+  it("sends an include list as `cuisines` with no mode, because include is the default", () => {
+    expect(toListFilters({ ...base, cuisineMode: "include", cuisines: ["thai", "greek"] })).toEqual({
+      cuisines: ["greek", "thai"],
+    });
+  });
+
+  it("sends an exclude list as `cuisines` with the exclude mode", () => {
+    expect(toListFilters({ ...base, cuisineMode: "exclude", cuisines: ["italian"] })).toEqual({
+      cuisines: ["italian"],
+      cuisineMode: "exclude",
+    });
+  });
+
+  it("maps the number filters to the API names and keeps a zero", () => {
+    expect(toListFilters({ ...base, maxPrep: 0, maxCook: 30, minServings: 4 })).toEqual({
+      maxPrepTimeMinutes: 0,
+      maxCookTimeMinutes: 30,
+      minServings: 4,
+    });
+  });
+
+  it("ignores a cuisine list when the mode is `any`", () => {
+    expect(toListFilters({ ...base, cuisineMode: "any", cuisines: ["thai"] })).toEqual({});
   });
 });
 

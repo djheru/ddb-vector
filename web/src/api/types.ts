@@ -17,11 +17,25 @@ export type RatingResponse = Schemas["RatingResponse"];
 export type MyRatingResponse = Schemas["MyRatingResponse"];
 export type UploadContentType = Schemas["UploadInput"]["contentType"];
 export type UploadTicket = Schemas["UploadTicket"];
+export type CuisineCount = Schemas["CuisineCount"];
+export type ListCuisinesResponse = Schemas["ListCuisinesResponse"];
 
 export interface PageParams {
   pageSize?: number;
   cursor?: string;
 }
+
+/** The filters of `GET /recipes`. They are the filters of the search, in query form. */
+export interface ListFilters {
+  cuisines?: readonly string[];
+  /** The API default is "include". It has no effect without `cuisines`. */
+  cuisineMode?: "include" | "exclude";
+  maxPrepTimeMinutes?: number;
+  maxCookTimeMinutes?: number;
+  minServings?: number;
+}
+
+export type ListRecipesParams = PageParams & ListFilters;
 
 /** The fields a recipe tile needs. A full recipe and a search result both fit. */
 export type RecipeSummary = Pick<

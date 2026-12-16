@@ -320,7 +320,7 @@ export const ownedRecipe = (): Recipe => ({
     "Add the rice and the stock, cover tightly, and steam on low heat.",
   ],
   imageKey: "uploads/user-ada/jollof.jpg",
-  imageUrl: "/images/fallback-2.jpg",
+  imageUrl: "/images/pantry.jpg",
   ownerId: TEST_USER.userId,
   ownerName: TEST_USER.name,
   createdAt: "2026-12-10T18:30:00.000Z",

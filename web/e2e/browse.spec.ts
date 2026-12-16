@@ -1,3 +1,4 @@
+import type { Page } from "@playwright/test";
 import { installMockApi } from "./support/mockApi";
 import { ownedRecipe } from "./support/recipes";
 import { expect, signInAs, test } from "./support/test";
@@ -19,6 +20,13 @@ const SEED_NAMES_A_TO_Z = [
 const SMALL_PAGE = "12";
 /** A failed read is tried again before the page shows the error. */
 const AFTER_RETRIES_MS = 20_000;
+
+const filters = (page: Page) => page.getByRole("complementary", { name: "Filters" });
+/** The names on the tiles of the A to Z list with this title. */
+const tileNames = (page: Page, title: string) =>
+  page.getByRole("region", { name: title }).getByRole("heading", { level: 2 });
+const listQuery = (search: string | undefined): Record<string, string> =>
+  Object.fromEntries(new URLSearchParams(search ?? ""));
 
 test.describe("home", () => {
   test("shows the craving form, two filled shelves, and the start of the index", async ({ page, api }) => {
@@ -50,21 +58,46 @@ test.describe("home", () => {
     await expect(page.getByRole("heading", { name: "Closest to “an easy weeknight dinner”" })).toBeVisible();
   });
 
-  test("a kitchen opens a search that is limited to its cuisine", async ({ page, api }) => {
+  test("shows a kitchen for each featured cuisine that the catalog has, with its number of recipes", async ({
+    page,
+    api: _api,
+  }) => {
     await page.goto("/");
-    await page.getByRole("region", { name: "Cook by kitchen" }).getByRole("link", { name: "Italian" }).click();
+    const kitchens = page.getByRole("region", { name: "Cook by kitchen" });
 
-    await expect(page).toHaveURL("/recipes?q=italian+cooking&cuisines=italian");
-    await expect(page.getByRole("list").filter({ has: page.getByRole("meter") }).getByRole("heading", { level: 3 })).toHaveText([
+    await expect(kitchens.getByRole("link", { name: "Italian 3 recipes" })).toBeVisible();
+    await expect(kitchens.getByRole("link", { name: "Greek 1 recipe" })).toBeVisible();
+    // The seed catalog has no Thai and no Korean recipe. A tile for them would open an empty list.
+    await expect(kitchens.getByRole("link")).toHaveCount(6);
+    await expect(kitchens.getByRole("link", { name: /Thai|Korean/ })).toHaveCount(0);
+  });
+
+  test("a kitchen opens the A to Z list of its cuisine, with no search words", async ({ page, api }) => {
+    await page.goto("/");
+    await page.getByRole("region", { name: "Cook by kitchen" }).getByRole("link", { name: "Italian 3 recipes" }).click();
+
+    await expect(page).toHaveURL("/recipes?cuisines=italian");
+    await expect(page.getByRole("heading", { level: 1, name: "Italian recipes, A to Z" })).toBeVisible();
+    await expect(tileNames(page, "Italian recipes, A to Z")).toHaveText([
       "Margherita Pizza",
       "Mushroom Risotto",
       "Spaghetti Carbonara",
     ]);
-    expect(api.lastRequest("POST", "/recipes/search")?.body).toEqual({
-      query: "italian cooking",
-      cuisine: "italian",
-      topK: 10,
-    });
+    expect(listQuery(api.lastRequest("GET", "/recipes")?.search)).toEqual({ pageSize: "24", cuisines: "italian" });
+  });
+
+  test("the craving form offers only the kitchens of the catalog", async ({ page, api: _api }) => {
+    await page.goto("/");
+    const from = page.getByLabel("from", { exact: true });
+    await expect(from.getByRole("option")).toHaveText([
+      "any kitchen",
+      "the French kitchen",
+      "the Greek kitchen",
+      "the Indian kitchen",
+      "the Italian kitchen",
+      "the Japanese kitchen",
+      "the Mexican kitchen",
+    ]);
   });
 });
 
@@ -74,8 +107,15 @@ test.describe("the A to Z list", () => {
 
     const list = page.getByRole("region", { name: "All recipes, A to Z" });
     await expect(list.getByRole("status")).toHaveText("12 recipes shown.");
-    await expect(list.getByRole("heading", { level: 3 })).toHaveText([...SEED_NAMES_A_TO_Z]);
+    await expect(tileNames(page, "All recipes, A to Z")).toHaveText([...SEED_NAMES_A_TO_Z]);
     expect(api.lastRequest("GET", "/recipes")).toMatchObject({ search: "?pageSize=24", authorization: null });
+  });
+
+  test("has one main heading, and the recipe names are the next level", async ({ page, api: _api }) => {
+    await page.goto("/recipes");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(["All recipes, A to Z"]);
+    // A short list has no letter headings: twelve recipes under ten letters is noise.
+    await expect(page.getByRole("main").getByRole("heading", { level: 3 })).toHaveCount(0);
   });
 
   test("keeps the token off a public call for a signed-in cook", async ({ page, api }) => {
@@ -122,12 +162,39 @@ test.describe("the A to Z list", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Greek Salad" })).toBeVisible();
   });
 
-  test("gives a recipe with no photo a cover that needs no description", async ({ page, api: _api }) => {
+  test("gives a recipe with no photo a cover of colour and type, not a stock photo", async ({ page, api: _api }) => {
     await page.goto("/recipes");
     const tile = page.getByRole("article").filter({ hasText: "Ratatouille" });
-    await expect(tile.locator("img")).toHaveAttribute("alt", "");
-    await expect(tile.locator("img")).toHaveJSProperty("complete", true);
-    expect(await tile.locator("img").evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+    const cover = tile.locator("[data-cover]");
+
+    // A stock photo of another dish reads as a photo of this recipe.
+    await expect(tile.locator("img")).toHaveCount(0);
+    await expect(cover).toBeVisible();
+    await expect(cover).toHaveText("R");
+    await expect(cover).toHaveAttribute("aria-hidden", "true");
+    const background = await cover.evaluate((element) => getComputedStyle(element).backgroundColor);
+    expect(background).not.toBe("rgba(0, 0, 0, 0)");
+  });
+
+  test("gives two recipes of one cuisine the same cover colour, and shows the cook's photo when there is one", async ({
+    page,
+    api,
+  }) => {
+    api.recipes.push(ownedRecipe());
+    await page.goto("/recipes");
+    const colourOf = (name: string): Promise<string> =>
+      page
+        .getByRole("article")
+        .filter({ hasText: name })
+        .locator("[data-cover]")
+        .evaluate((element) => getComputedStyle(element).backgroundColor);
+
+    expect(await colourOf("Butter Chicken")).toBe(await colourOf("Chana Masala"));
+    expect(await colourOf("Butter Chicken")).not.toBe(await colourOf("Greek Salad"));
+
+    const owned = page.getByRole("article").filter({ hasText: "Smoky Jollof Rice" });
+    await expect(owned.locator("img")).toHaveAttribute("src", "/images/pantry.jpg");
+    await expect(owned.locator("[data-cover]")).toHaveCount(0);
   });
 
   test("says so when the catalog is empty", async ({ page }) => {
@@ -143,6 +210,94 @@ test.describe("the A to Z list", () => {
     await expect(page.getByRole("heading", { name: "The catalog did not load" })).toBeVisible({ timeout: AFTER_RETRIES_MS });
     await expect(page.getByText("The kitchen had a problem on its side. Try again in a moment.")).toBeVisible();
     await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
+  });
+});
+
+test.describe("the A to Z list with filters and no search words", () => {
+  test("offers the cuisines of the catalog, each with its number of recipes", async ({ page, api: _api }) => {
+    await page.goto("/recipes");
+
+    await expect(filters(page).getByRole("checkbox")).toHaveCount(6);
+    await expect(filters(page).getByRole("checkbox", { name: "Italian 3 recipes" })).toHaveCount(1);
+    await expect(filters(page).getByRole("checkbox", { name: "Greek 1 recipe" })).toHaveCount(1);
+    await expect(filters(page).getByRole("checkbox", { name: /Thai/ })).toHaveCount(0);
+    // The number of results per page belongs to a search. The list has its own control.
+    await expect(filters(page).getByLabel("Results per page")).toHaveCount(0);
+  });
+
+  test("narrows the list by cuisine, and does not run a search", async ({ page, api }) => {
+    await page.goto("/recipes");
+    await filters(page).getByText("Japanese", { exact: true }).click();
+
+    await expect(page).toHaveURL("/recipes?cuisines=japanese");
+    const list = page.getByRole("region", { name: "Japanese recipes, A to Z" });
+    await expect(list.getByRole("status")).toHaveText("2 recipes shown.");
+    await expect(tileNames(page, "Japanese recipes, A to Z")).toHaveText(["Chicken Teriyaki Bowl", "Vegetable Miso Ramen"]);
+    expect(listQuery(api.lastRequest("GET", "/recipes")?.search)).toEqual({ pageSize: "24", cuisines: "japanese" });
+    expect(api.requests.filter((request) => request.path === "/recipes/search")).toHaveLength(0);
+
+    await page.getByRole("button", { name: /Only Japanese/ }).click();
+    await expect(page).toHaveURL("/recipes");
+    await expect(page.getByRole("heading", { level: 1, name: "All recipes, A to Z" })).toBeVisible();
+  });
+
+  test("sends an excluded cuisine and the number filters to the list", async ({ page, api }) => {
+    await page.goto("/recipes?not=italian,mexican&maxPrep=20&maxCook=30&minServings=2");
+
+    await expect(page.getByRole("heading", { level: 1, name: "Filtered recipes, A to Z" })).toBeVisible();
+    await expect(tileNames(page, "Filtered recipes, A to Z")).toHaveText([
+      "Chicken Teriyaki Bowl",
+      "Greek Salad",
+      "Vegetable Miso Ramen",
+    ]);
+    expect(listQuery(api.lastRequest("GET", "/recipes")?.search)).toEqual({
+      pageSize: "24",
+      cuisines: "italian,mexican",
+      cuisineMode: "exclude",
+      maxPrepTimeMinutes: "20",
+      maxCookTimeMinutes: "30",
+      minServings: "2",
+    });
+    // An excluded cuisine has the look of an included one, and the word "Not".
+    await expect(filters(page).getByRole("checkbox", { name: "Not Italian 3 recipes" })).toBeChecked();
+    await expect(filters(page).getByText("Not Italian", { exact: true })).not.toHaveCSS("text-decoration-line", "line-through");
+  });
+
+  test("keeps the filters when the page size changes, and when more recipes load", async ({ page, api }) => {
+    await page.goto("/recipes?not=greek&pageSize=12");
+    const list = page.getByRole("region", { name: "Filtered recipes, A to Z" });
+    await expect(list.getByRole("status")).toHaveText("11 recipes shown.");
+
+    await page.getByLabel("Per page", { exact: true }).selectOption("24");
+
+    await expect(page).toHaveURL("/recipes?not=greek");
+    await expect.poll(() => listQuery(api.lastRequest("GET", "/recipes")?.search)).toEqual({
+      pageSize: "24",
+      cuisines: "greek",
+      cuisineMode: "exclude",
+    });
+  });
+
+  test("says so when no recipe fits, and offers to clear the filters", async ({ page, api: _api }) => {
+    await page.goto("/recipes?cuisines=greek&minServings=8");
+    const list = page.getByRole("region", { name: "Greek recipes, A to Z" });
+
+    await expect(list.getByRole("heading", { name: "No recipe fits these filters" })).toBeVisible();
+    await list.getByRole("button", { name: "Clear filters" }).click();
+
+    await expect(page).toHaveURL("/recipes");
+    await expect(tileNames(page, "All recipes, A to Z")).toHaveCount(12);
+  });
+
+  test("keeps the filters when a search is cleared", async ({ page, api: _api }) => {
+    await page.goto("/recipes?q=stew&maxCook=45");
+    await expect(page.getByRole("heading", { level: 1, name: "Closest to “stew”" })).toBeVisible();
+
+    await page.getByRole("button", { name: "Clear search" }).click();
+
+    await expect(page).toHaveURL("/recipes?maxCook=45");
+    await expect(page.getByRole("heading", { level: 1, name: "Filtered recipes, A to Z" })).toBeVisible();
+    await expect(page.getByRole("searchbox", { name: "Describe what you want to cook" })).toHaveValue("");
   });
 });
 

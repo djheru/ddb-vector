@@ -2,7 +2,8 @@ import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { currentLocation, renderWithApp } from "../test/utils";
-import { CravingSearch, EXAMPLE_CRAVINGS } from "./CravingSearch";
+import { EXAMPLE_CRAVINGS } from "../lib/cravings";
+import { CravingSearch } from "./CravingSearch";
 
 describe("CravingSearch", () => {
   it("labels the big input with the headline", () => {

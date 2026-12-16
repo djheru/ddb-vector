@@ -554,7 +554,7 @@ The service gets a public web application. Anyone browses and searches. A signed
 
 - Sign-in is a Cognito user pool: email address as the user name, a required `name` attribute (the display name), an email code for confirmation. One public client, no secret, SRP sign-in. Non-prod clients also allow `ADMIN_USER_PASSWORD_AUTH`, which only a caller with IAM permission on the pool can use.
 - The REST API has no API key and no usage plan. A browser application cannot keep a key secret.
-- Public operations: `listRecipes`, `getRecipe`, `searchRecipes`, `listComments`. Protected operations (Cognito authorizer, ID token in `Authorization`): `createRecipe`, `updateRecipe`, `deleteRecipe`, `createComment`, `deleteComment`, `getMyRating`, `rateRecipe`, `createUpload`, `listMyRecipes`.
+- Public operations: `listRecipes`, `getRecipe`, `searchRecipes`, `listComments` (and `listCuisines` since Section 22). Protected operations (Cognito authorizer, ID token in `Authorization`): `createRecipe`, `updateRecipe`, `deleteRecipe`, `createComment`, `deleteComment`, `getMyRating`, `rateRecipe`, `createUpload`, `listMyRecipes`.
 - Throttles: 50 requests per second and a burst of 100 for the stage; 10 and 20 for `POST /recipes/search`, because every search calls Bedrock.
 - AppSync keeps its API key and becomes the curator path: `ADMIN_CALLER`, recipes with no owner, permission to change any recipe. It serves the six catalog operations only.
 
@@ -589,13 +589,13 @@ The service gets a public web application. Anyone browses and searches. A signed
 
 - `ValidateDev` runs `scripts/with-test-users.ts`, which creates two confirmed users in the Dev pool, runs the smoke script and Schemathesis with their ID tokens, and deletes the users and their recipes at the end.
 - The smoke script checks: 401 with the CORS header on all nine protected routes with no token; the preflight answer; owner-only update and delete (403 for another user, and for any user on a recipe with no owner); comments; ratings and their totals; an upload to S3 and the image through CloudFront; the custom domain.
-- Schemathesis still excludes `ignored_auth`: four operations are public by design.
+- Schemathesis still excludes `ignored_auth`: four operations are public by design (five since Section 22).
 - Before the smoke script, `ValidateDev` waits until 8 consecutive requests to the newest protected route answer 401 (at most 90 tries, 2 seconds apart). One correct answer proves one API Gateway node only.
 
 ### 21.5.1 Web application in the pipeline
 
 - Synth runs `npm --prefix web ci`, `npm --prefix web test`, and `npm --prefix web run build` before `cdk synth`. The build generates the API types from `openapi/openapi.yaml`, checks the types, and builds the bundle.
-- `WebE2E` runs the Playwright specs (`npm --prefix web run test:e2e`) beside `ValidateDev`. Its build image is `mcr.microsoft.com/playwright:v<version>-noble`; the version comes from `web/package-lock.json`. The specs mock the API in the browser and use the mock account store, so they need no deployed stage.
+- `WebE2E` runs the Playwright specs (`npm --prefix web run test:e2e`) beside `ValidateDev` (three browser engines and an accessibility audit since Section 22.4). Its build image is `mcr.microsoft.com/playwright:v<version>-noble`; the version comes from `web/package-lock.json`. The specs mock the API in the browser and use the mock account store, so they need no deployed stage.
 - `DeployWebDev` runs after `ValidateDev` and `WebE2E`. `DeployWebProd` runs after the Prod stacks. Each one builds `web/` with the outputs of its stage (`VITE_API_URL`, `VITE_USER_POOL_ID`, `VITE_USER_POOL_CLIENT_ID`), makes a zip archive with the files at the top level, and runs `scripts/deploy-web.ts` (`ListJobs`, stop unstarted jobs, `CreateDeployment`, upload, `StartDeployment`, poll `GetJob`).
 - IAM of a deploy step: the pipeline stack creates the role `Recipecatalog-WebDeploy-<Stage>` with no Amplify permission. `WebDeployPolicy` in `<Stage>-RecipecatalogWeb` gives the role `amplify:ListJobs`, `amplify:StopJob`, `amplify:CreateDeployment`, `amplify:StartDeployment`, and `amplify:GetJob` on the branch ARN of its own app and on `<branch ARN>/*`. Amplify checks `ListJobs` on `<branch ARN>/jobs/*` (its own refusal on 2026-12-16), not on the branch ARN that the service authorization reference lists, and such a path has no tags. A sandbox stage has no pipeline role and no policy.
 
@@ -607,3 +607,80 @@ The service gets a public web application. Anyone browses and searches. A signed
 - Cognito sends email from its default sender, which has a low daily limit.
 - The display name on a recipe or comment is a copy from the time of the write. A later name change does not update it.
 - A write that meets transaction conflicts on all 4 attempts returns 500.
+
+## 22. Addendum: list filters, cuisine counts, cook mode, and browser checks (2026-12-16)
+
+A design review of the web application found that the filters did nothing without search words, that the cuisine list offered 23 cuisines with no sign of which ones the catalog holds, and that no program checked accessibility, a second browser engine, or a 320 px screen. This addendum records the backend changes and the rules that came from the review. The rules for the look and the behavior of the web application are in `web/DESIGN.md`.
+
+### 22.1 List filters on `GET /recipes`
+
+`GET /recipes` accepts the filters of the search as query parameters. A request with filters and no search words costs no Bedrock call.
+
+| Parameter | Type | Bounds | Effect |
+| --- | --- | --- | --- |
+| `cuisines` | text, cuisines separated by `,` | 1-10 cuisines, each one follows the `cuisine` rules | The cuisines that `cuisineMode` applies to |
+| `cuisineMode` | `include` or `exclude` | default `include` | `include`: only these cuisines. `exclude`: every cuisine except these |
+| `maxPrepTimeMinutes` | integer | 0-10080 | `prepTimeMinutes` at or below the value |
+| `maxCookTimeMinutes` | integer | 0-10080 | `cookTimeMinutes` at or below the value |
+| `minServings` | integer | 1-1000 | `servings` at or above the value |
+
+Rules:
+
+- `functions/list-recipes/query.ts` turns the query text into the types of the core. The core validates with `parseSearchFilters` and builds the condition with `buildSearchCondition` (`functions/search-recipes/filters.ts`), so the list and the search have the same bounds, the same messages, and the same expression. Request values go in `ExpressionAttributeValues`.
+- One list parameter plus a mode replaces the two list fields of the search (`cuisines`, `excludeCuisines`). A query string then cannot carry both lists, and the parameters are the same as the address parameters of the web application. A list has no `cuisine` parameter.
+- `cuisineMode` with no `cuisines` changes nothing. An unknown `cuisineMode` returns 400.
+- A number parameter is a plain decimal integer: no sign, no exponent, no empty text. Other text returns 400, and the message names the parameter.
+- API Gateway decodes `+` in a query string as a space, so `cuisines=middle+eastern` selects `middle eastern`. The smoke script checks this.
+- The GraphQL `listRecipes` query takes `cuisines`, `excludeCuisines`, `maxPrepTimeMinutes`, `maxCookTimeMinutes`, and `minServings` as arguments. A request uses at most one of the two lists.
+
+Read path:
+
+- The condition is the `FilterExpression` of the `Query` on `RecipeListIndex`. The index already projects `cuisine`, `prepTimeMinutes`, `cookTimeMinutes`, and `servings`, so the index does not change. IAM does not change.
+- DynamoDB applies `Limit` before a filter. A filtered request therefore reads the index in batches of 100 entries (`FILTER_READ_BATCH`) until it has one match more than the page, the index ends, or the request has done 10 queries (`FILTER_QUERIES_MAX`).
+- The extra match proves that a next page exists. `nextCursor` is then the index key of the last match on the page, so a full page is never followed by an empty page.
+- A request that stops at the query bound returns the matches that it found (possibly none) and a `nextCursor` at the position that it reached. A client follows `nextCursor` until it is absent.
+- A list cursor is a position in name order. It is not bound to the filters: a cursor that is sent with different filters continues from the same position.
+- A request with no filter is one `Query` with `Limit` = page size, as before. The `recipes listed` log line records `filtered` and `queries`.
+
+### 22.2 Cuisine counts: `GET /cuisines`
+
+- `listCuisines` is public and takes no parameter. The response is `{ "items": [{ "cuisine": "italian", "count": 3 }] }`, in cuisine order. A cuisine with no recipe is absent.
+- The function (`functions/list-cuisines`) queries the whole recipe partition of `RecipeListIndex` with `ProjectionExpression: cuisine` and counts in memory. Each execution environment keeps the result for 60 seconds (`CUISINE_COUNTS_TTL_MS`). The `cuisines counted` log line records the number of queries.
+- IAM: exactly `dynamodb:Query` on the index ARN.
+- REST only. The curator path has no use for the counts.
+- The public operations are now five: `listRecipes`, `getRecipe`, `searchRecipes`, `listComments`, `listCuisines`. This replaces the count of four in Sections 21.1 and 21.5. `PUBLIC_OPERATIONS` in `test/stack.test.ts` pins the list.
+
+Decision: a read of the index, not a stored counter. A counter item needs a write in the same transaction as every recipe create, update, and delete, on the REST path and on the curator path, and a wrong counter stays wrong until someone repairs it. The index read is always correct within one minute and needs no write path. Its cost grows with the catalog: one query page holds 1 MB of projected entries, and the projection of this index includes `ingredients` and `steps`. Move to a stored counter when the `queries` value in the log line shows more than a few pages.
+
+### 22.3 Web application
+
+`web/DESIGN.md` holds the rules. The ones that touch a contract or a code rule of this repository:
+
+- **Filters with no search words.** The recipes page sends the filters of the address to `GET /recipes` when the address has no search words, and to `POST /recipes/search` when it has. The cuisine filter lists only the cuisines that `GET /cuisines` returns, each with its count.
+- **Covers.** A recipe with no photo of its own shows a cover of color and type: a deep color for its cuisine and the first letter of its name. The site no longer shows a stock photo as the photo of a dish. The stock photos that stay are for the home page and the sign-in pages.
+- **Match wording.** The site shows each result relative to the best result of the search, as a word ("Top match", "Close", "Related") and a meter of five segments. When the best `similarity` is below 0.3, the search has no real answer in the catalog: the words change to "Nearest" and "Related", the meter fills three segments at most, and the page says so. The site never shows the raw distance and never shows a percentage.
+- **Cook mode.** `?cook=1` on a recipe page shows the ingredients and the method only, in larger type, and asks the browser for a screen wake lock. `?have=0.2` holds the positions of the ticked ingredients. Both live in the address only, so a reload keeps them and the site uses no Web Storage. "Start cooking" adds one history entry; a tick and "Leave cook mode" replace the entry.
+- **No new connection target.** The wake lock is a browser API of the page itself. The Content-Security-Policy and the `Permissions-Policy` header do not change.
+
+### 22.4 Browser checks in `WebE2E`
+
+- The Playwright run has four projects: `desktop` (Chromium), `firefox`, `webkit`, and `mobile` (a Pixel 7 profile, `mobile.spec.ts` only). The Playwright container image already holds the three engines.
+- `a11y.spec.ts` runs axe-core (`@axe-core/playwright`) with the WCAG 2.0, 2.1, and 2.2 level A and AA rule tags on every page kind, on the open dialog, and on the phone menu and the filter sheet. One exception is in the spec and in `web/DESIGN.md`: the "label in name" rule on the wordmark.
+- `mobile.spec.ts` checks at 320 px that no page scrolls sideways, and on a phone that each control is at least 44 px and that the first search result is in the upper half of the screen.
+- `web/src/styles/tokens.test.ts` computes the contrast of the color tokens (4.5:1 for text, 3:1 for control borders). `web/src/styles/accent.test.ts` counts the amber actions of each screen.
+- `WebE2E` runs on `BUILD_GENERAL1_LARGE` (8 vCPUs, 16 GiB). Playwright starts one worker for each two CPUs, so the default machine (2 vCPUs) gives one worker for about 400 tests. `test/pipeline.test.ts` pins the compute type.
+- The time limit of a test is for one page (30 seconds). A test that loads many pages takes its limit from the number of pages (`expectNoSidewaysScroll`, `giveSweepTime` in `web/e2e/support/layout.ts`), and an audit has 90 seconds.
+
+Measured on 2026-12-16 in the Playwright container image on a workstation (arm64; the build machine is x86_64, so these are estimates):
+
+- 2 CPUs and 5 workers: 13.3 minutes, 2 tests failed and 4 passed on a retry. Each failure was a time limit: a test with 7 page loads in Firefox and WebKit, an audit in WebKit, and one long form test in WebKit. No assertion failed.
+- 3 CPUs and 4 workers, with the two time limit changes: 6.7 minutes, 401 passed, 2 skipped, no retry. The longest test took 16 seconds.
+
+### 22.5 Limits that this change accepts
+
+- A filtered page can be short, or empty with a `nextCursor`, when the matches are rare in a catalog of more than 1000 entries. The web application loads the next page on request.
+- `GET /cuisines` reads the whole list index once per minute for each execution environment, and a count can be one minute old.
+- A recipe written before `RecipeListIndex` existed has no `entityType`. It is absent from the list, from a filtered list, and from the counts (Section 17).
+- The 0.3 "loose match" threshold and the example searches of the site were tuned on the 12 seed recipes. Measure again on a larger catalog.
+- The screen wake lock depends on the browser. Where the browser has no wake lock or refuses it, cook mode says so and works without it.
+- A program finds only a part of the accessibility defects. The axe run does not replace a test with a screen reader.

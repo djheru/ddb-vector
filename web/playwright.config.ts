@@ -4,6 +4,7 @@ const PORT = 4173;
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 const CI_RETRIES = 2;
 const SERVER_START_TIMEOUT_MS = 120_000;
+const PHONE_SPECS = "**/mobile.spec.ts";
 
 /**
  * The specs run against the Vite dev server with the mock auth client. Each
@@ -39,9 +40,15 @@ export default defineConfig({
   reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : "list",
   use: baseUse,
   projects: [
-    { name: "desktop", use: { ...devices["Desktop Chrome"] }, testIgnore: "**/mobile.spec.ts" },
-    // Chromium with a phone viewport and touch: no second browser to install.
-    { name: "mobile", use: { ...devices["Pixel 7"] }, testMatch: "**/mobile.spec.ts" },
+    // The three browser engines run the same specs. An engine can lack a
+    // feature that another one has (`field-sizing`, the Screen Wake Lock API),
+    // and the page must still work there.
+    { name: "desktop", use: { ...devices["Desktop Chrome"] }, testIgnore: PHONE_SPECS },
+    { name: "firefox", use: { ...devices["Desktop Firefox"] }, testIgnore: PHONE_SPECS },
+    { name: "webkit", use: { ...devices["Desktop Safari"] }, testIgnore: PHONE_SPECS },
+    // A phone viewport with touch. Chromium, because it is the engine that
+    // reports a coarse pointer under emulation, and the touch sizes depend on that.
+    { name: "mobile", use: { ...devices["Pixel 7"] }, testMatch: PHONE_SPECS },
   ],
   webServer,
 });

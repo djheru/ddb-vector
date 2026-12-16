@@ -242,7 +242,7 @@ export const SignInPage = () => {
           {...register("password")}
         />
         {failure && <InlineError>{failure}</InlineError>}
-        <Button type="submit" variant="primary" size="lg" busy={isSubmitting}>
+        <Button type="submit" variant="lamp" size="lg" busy={isSubmitting}>
           Sign in
         </Button>
         <p className="text-sm text-ink-soft">
@@ -331,7 +331,7 @@ export const SignUpPage = () => {
         />
         <PasswordRules id={rulesId} password={watch("password")} />
         {failure && <InlineError>{failure}</InlineError>}
-        <Button type="submit" variant="primary" size="lg" busy={isSubmitting}>
+        <Button type="submit" variant="lamp" size="lg" busy={isSubmitting}>
           Create account
         </Button>
       </form>
@@ -419,7 +419,7 @@ export const ConfirmEmailPage = () => {
           {...register("code")}
         />
         {failure && <InlineError>{failure}</InlineError>}
-        <Button type="submit" variant="primary" size="lg" busy={isSubmitting}>
+        <Button type="submit" variant="lamp" size="lg" busy={isSubmitting}>
           Confirm email
         </Button>
         <Button variant="quiet" busy={resending} onClick={() => void resend()}>
@@ -473,7 +473,7 @@ const RequestResetForm = ({ onSent }: { readonly onSent: (email: string) => void
           {...register("email")}
         />
         {failure && <InlineError>{failure}</InlineError>}
-        <Button type="submit" variant="primary" size="lg" busy={isSubmitting}>
+        <Button type="submit" variant="lamp" size="lg" busy={isSubmitting}>
           Send the code
         </Button>
         <p className="text-sm text-ink-soft">
@@ -536,7 +536,7 @@ const FinishResetForm = ({ email }: { readonly email: string }) => {
         />
         <PasswordRules id={rulesId} password={watch("password")} />
         {failure && <InlineError>{failure}</InlineError>}
-        <Button type="submit" variant="primary" size="lg" busy={isSubmitting}>
+        <Button type="submit" variant="lamp" size="lg" busy={isSubmitting}>
           Change password
         </Button>
       </form>

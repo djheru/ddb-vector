@@ -14,6 +14,8 @@ export interface paths {
         /**
          * List recipes
          * @description Returns a cursor-paginated list of recipes ordered by name. Pass the nextCursor value from a response as the cursor parameter to fetch the following page. Stored embedding vectors are never returned. Public.
+         *
+         *     The optional filters are the filters of the search, without a query text. With a filter, a page can hold fewer recipes than pageSize, and it can be empty. The list ends when the response has no nextCursor.
          */
         get: operations["listRecipes"];
         put?: never;
@@ -158,6 +160,26 @@ export interface paths {
          * @description Returns a presigned S3 POST for one recipe image. Send a multipart/form-data POST to uploadUrl with every entry of fields first and the file last, in a form field named file. Then send the returned imageKey in a recipe create or update request. The file must have the requested content type and must not exceed maxBytes.
          */
         post: operations["createUpload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/cuisines": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the cuisines of the catalog
+         * @description Returns each cuisine that at least one listed recipe has, with its number of recipes, ordered by cuisine. The counts can be up to one minute old. Public.
+         */
+        get: operations["listCuisines"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -312,6 +334,15 @@ export interface components {
             /** @description Present when more recipes exist; pass it back as cursor to fetch the next page. */
             nextCursor?: string;
         };
+        CuisineCount: {
+            /** @description The cuisine as recipes store it. */
+            cuisine: string;
+            /** @description Number of listed recipes of this cuisine. */
+            count: number;
+        };
+        ListCuisinesResponse: {
+            items: components["schemas"]["CuisineCount"][];
+        };
         CommentInput: {
             /** @description Comment text. Text that is only white space is rejected. */
             body: string;
@@ -446,6 +477,16 @@ export interface operations {
                 pageSize?: number;
                 /** @description Opaque pagination cursor from a previous response. */
                 cursor?: string;
+                /** @description One to ten cuisines, separated by commas. cuisineMode says whether the list holds only these cuisines or leaves them out. */
+                cuisines?: string[];
+                /** @description include returns only recipes of the cuisines; exclude leaves those recipes out. It has no effect when cuisines is absent. */
+                cuisineMode?: "include" | "exclude";
+                /** @description Only recipes with prepTimeMinutes at or below this value are returned. */
+                maxPrepTimeMinutes?: number;
+                /** @description Only recipes with cookTimeMinutes at or below this value are returned. */
+                maxCookTimeMinutes?: number;
+                /** @description Only recipes with servings at or above this value are returned. */
+                minServings?: number;
             };
             header?: never;
             path?: never;
@@ -909,6 +950,27 @@ export interface operations {
             };
             400: components["responses"]["badRequest"];
             401: components["responses"]["unauthorized"];
+            500: components["responses"]["unexpectedError"];
+        };
+    };
+    listCuisines: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The cuisines and their recipe counts */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListCuisinesResponse"];
+                };
+            };
             500: components["responses"]["unexpectedError"];
         };
     };

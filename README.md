@@ -71,7 +71,11 @@ Synth  ->  Dev deploy  ->  ValidateDev + WebE2E  ->  DeployWebDev  ->  manual ap
 - `WebE2E` runs the Playwright specs of the web application beside
   `ValidateDev`. It uses the official Playwright container image; the image
   tag comes from the Playwright version in `web/package-lock.json`. The specs
-  mock the API in the browser, so they need no deployed stage.
+  mock the API in the browser, so they need no deployed stage. They run in
+  Chromium, Firefox, and WebKit, with an accessibility audit (axe-core) of
+  every page kind. The step uses an 8-vCPU build machine
+  (`BUILD_GENERAL1_LARGE`), which gives Playwright four workers. With four
+  workers in the same container image, a workstation run took 6.7 minutes.
 - `DeployWebDev` and `DeployWebProd` build `web/` with the outputs of their
   stage and upload the build to the Amplify Hosting branch of that stage (see
   [Web hosting](#web-hosting)). The Dev site changes only after `ValidateDev`
@@ -115,6 +119,7 @@ the key gave no protection. Access works like this:
 | `GET /recipes`, `GET /recipes/{recipeId}`              | Anyone                       |
 | `POST /recipes/search`                                 | Anyone                       |
 | `GET /recipes/{recipeId}/comments`                     | Anyone                       |
+| `GET /cuisines`                                        | Anyone                       |
 | `POST /recipes`                                        | A signed-in user             |
 | `PUT /recipes/{recipeId}`, `DELETE /recipes/{recipeId}` | The owner of the recipe      |
 | `POST /recipes/{recipeId}/comments`                    | A signed-in user             |
@@ -189,7 +194,9 @@ a contract of real operations only.
 `web/` holds the browser application ("Mise"): Vite, React, TypeScript, and
 Tailwind CSS. It uses the REST API and signs people in with the Cognito user
 pool of the stage. [web/README.md](web/README.md) has its commands, routes,
-configuration, and tests. To run it against Dev:
+configuration, and tests. [web/DESIGN.md](web/DESIGN.md) has the rules for its
+colors, type, buttons, touch targets, and empty states, and lists the tests
+that hold each rule. To run it against Dev:
 
 ```bash
 cp web/.env.example web/.env.local   # then set the values of the stage
@@ -366,6 +373,38 @@ from a response as `cursor` to fetch the following page. Recipes written
 before this index existed lack its key attribute and stay invisible to the
 list until re-written (re-run the seeder if that matters to you).
 
+The list accepts the filters of the search, so a person can browse by cuisine
+and time with no search words and no Bedrock call:
+
+```
+GET /recipes?cuisines=thai,vietnamese&cuisineMode=include&maxPrepTimeMinutes=15&minServings=4
+```
+
+| Parameter | Type | Bounds | Effect |
+| --- | --- | --- | --- |
+| `cuisines` | text, separated by `,` | 1-10 cuisines | The cuisines that `cuisineMode` applies to |
+| `cuisineMode` | `include` or `exclude` | default `include` | Only these cuisines, or every cuisine except these |
+| `maxPrepTimeMinutes` | integer | 0-10080 | `prepTimeMinutes` at or below the value |
+| `maxCookTimeMinutes` | integer | 0-10080 | `cookTimeMinutes` at or below the value |
+| `minServings` | integer | 1-1000 | `servings` at or above the value |
+
+- The bounds, the messages, and the DynamoDB expression are the ones of the
+  search filters (`functions/search-recipes/filters.ts`).
+- DynamoDB applies a filter after it reads the index entries. A filtered
+  request therefore reads up to 10 batches of 100 entries. When the matches are
+  rare in a large catalog, a page can be short, or empty, and still carry a
+  `nextCursor`. Follow `nextCursor` until it is absent.
+- A list cursor is a position in name order. It is not bound to the filters.
+- The GraphQL `listRecipes` query takes `cuisines`, `excludeCuisines`, and the
+  three number filters as arguments.
+
+`GET /cuisines` returns each cuisine that the catalog holds and its number of
+recipes, in cuisine order: `{ "items": [{ "cuisine": "italian", "count": 3 }] }`.
+The web application builds its cuisine filter from this list. The function
+reads the whole list index and keeps the result for 60 seconds, so a count can
+be one minute old. The read grows with the catalog; `SPEC.md` Section 22.2
+says when to replace it with a stored counter.
+
 Search paginates too: `topK` (1-25, default 5) is the page size and responses
 include `nextCursor` while more matches remain. The vector engine has no
 native pagination, so each page re-runs the search over the engine's 100-result
@@ -437,7 +476,7 @@ that a result returns; this makes the response smaller, but it does not lower
 | `lib/constructs/image-store.ts`          | Private image bucket + CloudFront distribution                 |
 | `lib/constructs/api-domain.ts`           | Certificate, API Gateway domain, alias record                  |
 | `custom-resources/vector-index-ready/`   | Readiness check: on-event (id only) + is-complete (poll)       |
-| `functions/`                             | Thirteen REST handlers, the AppSync lambdalith, shared modules |
+| `functions/`                             | Fourteen REST handlers, the AppSync lambdalith, shared modules |
 | `openapi/openapi.yaml`                   | Single source of truth for the HTTP contract                   |
 | `graphql/`                               | GraphQL schema and the shared resolver                         |
 | `web/`                                   | The web application (Vite, React, Tailwind CSS)                |
@@ -457,5 +496,5 @@ that a result returns; this makes the response smaller, but it does not lower
 | `npm run seed` / `npm run smoke`             | Seed data / end-to-end checks against a deployed API |
 | `npm --prefix web run dev`                   | The web application on a local server                |
 | `npm --prefix web test`                      | Unit tests of the web application                    |
-| `npm --prefix web run test:e2e`              | Playwright specs of the web application              |
+| `npm --prefix web run test:e2e`              | Playwright specs: Chromium, Firefox, WebKit, a phone |
 | `npm --prefix web run build`                 | API types, type check, and production build          |

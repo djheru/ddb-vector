@@ -5,6 +5,7 @@ import type { FormEvent } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { useAuth } from "../auth/AuthProvider";
 import { signInHref, signUpHref } from "../auth/redirect";
+import { RAIL_CRAVINGS } from "../lib/cravings";
 import { cx } from "../lib/cx";
 import { searchHref } from "../lib/searchParams";
 import { Button, ButtonLink } from "./Button";
@@ -25,23 +26,6 @@ const NAV_ITEMS: readonly NavItem[] = [
   { to: "/recipes/new", label: "Add a recipe", icon: Plus, end: true },
 ];
 
-interface Craving {
-  readonly label: string;
-  readonly href: string;
-}
-
-const WEEKNIGHT_MAX_COOK_MINUTES = 30;
-
-export const RAIL_CRAVINGS: readonly Craving[] = [
-  { label: "Smoky, with chicken", href: searchHref({ q: "something smoky with chicken" }) },
-  { label: "A soup for a cold night", href: searchHref({ q: "a warming soup for a cold night" }) },
-  { label: "Crisp and vegetarian", href: searchHref({ q: "crisp fresh vegetarian dish" }) },
-  {
-    label: "Noodles, fast",
-    href: searchHref({ q: "noodles", maxCook: WEEKNIGHT_MAX_COOK_MINUTES }),
-  },
-];
-
 const initialOf = (name: string): string => name.trim().charAt(0).toUpperCase() || "?";
 
 const AccountBlock = ({ onNavigate }: { readonly onNavigate?: () => void }) => {
@@ -56,7 +40,8 @@ const AccountBlock = ({ onNavigate }: { readonly onNavigate?: () => void }) => {
     return (
       <div className="flex flex-col gap-2.5">
         <p className="text-sm text-rail-muted">Sign in to add recipes, rate, and comment.</p>
-        <ButtonLink to={signUpHref(here)} variant="lamp" onClick={onNavigate}>
+        {/* Amber is for the main action of the page. This one is on every page. */}
+        <ButtonLink to={signUpHref(here)} variant="paper" onClick={onNavigate}>
           Create account
         </ButtonLink>
         <ButtonLink to={signInHref(here)} variant="outline-dark" onClick={onNavigate}>
@@ -71,7 +56,7 @@ const AccountBlock = ({ onNavigate }: { readonly onNavigate?: () => void }) => {
       <div className="flex items-center gap-3">
         <span
           aria-hidden="true"
-          className="flex size-10 shrink-0 items-center justify-center rounded-full bg-lamp font-display text-lg text-ink"
+          className="flex size-10 shrink-0 items-center justify-center rounded-full border border-rail-line-strong bg-rail-raised font-display text-lg text-rail-text"
         >
           {initialOf(user.name)}
         </span>
@@ -150,7 +135,7 @@ const RailContent = ({ onNavigate }: { readonly onNavigate?: () => void }) => {
               <Link
                 to={href}
                 onClick={onNavigate}
-                className="block rounded-control px-3 py-1.5 font-display text-lg text-rail-text/90 transition-colors duration-150 hover:text-lamp"
+                className="block rounded-control px-3 py-1.5 font-display text-lg text-rail-text/90 transition-colors duration-150 hover:text-lamp pointer-coarse:py-2"
               >
                 {label}
               </Link>
@@ -190,7 +175,7 @@ const QuickSearch = () => {
         type="search"
         autoComplete="off"
         placeholder="Describe what you want to cook"
-        className="h-11 w-full rounded-full border border-line bg-surface pl-11 pr-4 text-ink placeholder:text-ink-faint hover:border-line-strong"
+        className="h-11 w-full rounded-full border border-line-strong bg-surface pl-11 pr-4 text-ink placeholder:text-ink-faint hover:border-ink-faint"
       />
     </form>
   );
@@ -198,11 +183,14 @@ const QuickSearch = () => {
 
 /** Pages that own a large search field do not repeat it in the top bar. */
 const PAGES_WITH_OWN_SEARCH = new Set(["/", "/recipes"]);
+/** Pages whose own main action is "Add a recipe", or the form itself. */
+const PAGES_WITH_OWN_ADD = new Set(["/recipes/new", "/me/recipes"]);
 
 const TopBar = ({ onOpenMenu }: { readonly onOpenMenu: () => void }) => {
   const { user, status } = useAuth();
   const location = useLocation();
   const showSearch = !PAGES_WITH_OWN_SEARCH.has(location.pathname);
+  const showAdd = !PAGES_WITH_OWN_ADD.has(location.pathname);
   const here = `${location.pathname}${location.search}`;
 
   return (
@@ -229,15 +217,29 @@ const TopBar = ({ onOpenMenu }: { readonly onOpenMenu: () => void }) => {
             <Search className="size-5" aria-hidden="true" />
           </Link>
         )}
+        {/*
+          The rail of a wide screen has the account and "Add a recipe", so the
+          bar leaves both out there. `max-sm:hidden` and not `hidden
+          sm:inline-flex`: the button's own `inline-flex` is later in the
+          stylesheet than `hidden` and wins over it.
+        */}
         {status === "signedOut" && (
-          <ButtonLink to={signInHref(here)} variant="quiet" size="sm" className="hidden sm:inline-flex">
+          <ButtonLink to={signInHref(here)} variant="quiet" size="sm" className="max-sm:hidden lg:hidden">
             Sign in
           </ButtonLink>
         )}
-        <ButtonLink to="/recipes/new" variant={user ? "primary" : "outline"} size="sm">
-          <Plus className="size-4" aria-hidden="true" />
-          Add a recipe
-        </ButtonLink>
+        {showAdd && (
+          <ButtonLink
+            to="/recipes/new"
+            variant={user ? "primary" : "outline"}
+            size="sm"
+            className="lg:hidden"
+          >
+            <Plus className="size-4" aria-hidden="true" />
+            {/* A narrow phone has room for the icon only. The name stays for a screen reader. */}
+            <span className="max-[24rem]:sr-only">Add a recipe</span>
+          </ButtonLink>
+        )}
       </div>
     </header>
   );
@@ -284,12 +286,12 @@ const Footer = () => (
       <nav aria-label="Footer">
         <ul className="flex flex-wrap gap-x-6 gap-y-2">
           <li>
-            <Link to="/recipes" className="underline-offset-4 hover:text-ink hover:underline">
+            <Link to="/recipes" className="inline-flex items-center underline-offset-4 hover:text-ink hover:underline pointer-coarse:min-h-11">
               All recipes
             </Link>
           </li>
           <li>
-            <Link to="/credits" className="underline-offset-4 hover:text-ink hover:underline">
+            <Link to="/credits" className="inline-flex items-center underline-offset-4 hover:text-ink hover:underline pointer-coarse:min-h-11">
               Photo credits
             </Link>
           </li>

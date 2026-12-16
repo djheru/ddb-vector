@@ -23,7 +23,7 @@ export const MyRecipesPage = () => {
     <div className="pt-2 lg:pt-0">
       <header className="flex flex-wrap items-end justify-between gap-x-6 gap-y-4">
         <div>
-          <h1 className="text-title lg:text-display">My recipes</h1>
+          <h1 className="text-heading">My recipes</h1>
           <p className="mt-2 text-lead text-ink-soft">
             {user ? `Everything ${user.name} has added, newest first.` : "Everything you have added."}
           </p>
@@ -62,11 +62,11 @@ export const MyRecipesPage = () => {
         <ul className={`${TILE_GRID} mt-10`}>
           {recipes.map((recipe, index) => (
             <li key={recipe.recipeId}>
-              <RecipeTile recipe={recipe} eager={index < EAGER_TILES} />
+              <RecipeTile recipe={recipe} eager={index < EAGER_TILES} headingLevel={2} />
               <Link
                 to={`/recipes/${recipe.recipeId}/edit`}
                 aria-label={`Edit ${recipe.name}`}
-                className="mt-1.5 inline-flex items-center gap-1.5 px-1 text-sm font-semibold text-leaf underline-offset-4 hover:underline"
+                className="mt-1.5 inline-flex items-center gap-1.5 px-1 text-sm font-semibold text-leaf underline-offset-4 hover:underline pointer-coarse:min-h-11"
               >
                 <Pencil className="size-3.5" aria-hidden="true" />
                 Edit

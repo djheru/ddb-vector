@@ -113,7 +113,7 @@ describe("edit a recipe", () => {
     api.getRecipe.mockResolvedValue(mine);
     renderWithApp(routes, { api, route: "/recipes/carbonara/edit", user: BEN });
 
-    expect(await screen.findByRole("heading", { name: "Only its cook can edit this recipe" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "Only its cook can edit this recipe" })).toBeInTheDocument();
     expect(screen.queryByLabelText("Name")).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Back to the recipe" })).toHaveAttribute("href", "/recipes/carbonara");
   });
@@ -122,7 +122,7 @@ describe("edit a recipe", () => {
     const api = createFakeApi();
     api.getRecipe.mockResolvedValue(recipeFixture());
     renderWithApp(routes, { api, route: "/recipes/carbonara/edit", user: ADA });
-    expect(await screen.findByRole("heading", { name: "Only its cook can edit this recipe" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "Only its cook can edit this recipe" })).toBeInTheDocument();
   });
 
   it("explains a recipe that no longer exists", async () => {
@@ -130,7 +130,7 @@ describe("edit a recipe", () => {
     api.getRecipe.mockRejectedValue(createApiError("not_found", 404, "Recipe not found"));
     renderWithApp(routes, { api, route: "/recipes/gone/edit", user: ADA });
 
-    expect(await screen.findByRole("heading", { name: "This recipe is not in the catalog" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "This recipe is not in the catalog" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Go to my recipes" })).toHaveAttribute("href", "/me/recipes");
   });
 

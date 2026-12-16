@@ -457,6 +457,83 @@ const corsChecks = async (recipeId: string): Promise<void> => {
 };
 
 /** Comments: anyone reads, a signed-in user writes, only the author deletes. */
+const LIST_PAGE_SIZE_MAX = 50;
+
+/**
+ * The filtered list and the cuisine counts. Both read the list index, which
+ * is eventually consistent. So each check is true for any state of the index:
+ * it tests what an answer holds, not that one recipe is in it.
+ */
+const browseChecks = async (): Promise<void> => {
+  const page = `pageSize=${LIST_PAGE_SIZE_MAX}`;
+
+  const only = await request("GET", `/recipes?cuisines=${SMOKE_CUISINE}&${page}`);
+  check(only.status === HTTP_OK, `a list with cuisines returns 200 (got ${only.status})`);
+  const onlyItems = (only.body.items ?? []) as { cuisine?: string }[];
+  check(
+    onlyItems.every((item) => item.cuisine === SMOKE_CUISINE),
+    "a list with cuisines returns only recipes of those cuisines",
+  );
+
+  const without = await request(
+    "GET",
+    `/recipes?cuisines=${SMOKE_CUISINE}&cuisineMode=exclude&${page}`,
+  );
+  check(without.status === HTTP_OK, `a list with cuisineMode=exclude returns 200 (got ${without.status})`);
+  const withoutItems = (without.body.items ?? []) as { cuisine?: string }[];
+  check(
+    withoutItems.every((item) => item.cuisine !== SMOKE_CUISINE),
+    "a list with cuisineMode=exclude leaves those cuisines out",
+  );
+
+  const quick = await request(
+    "GET",
+    `/recipes?maxCookTimeMinutes=${SMOKE_COOK_TIME_MINUTES}&minServings=${SMOKE_SERVINGS}&${page}`,
+  );
+  check(quick.status === HTTP_OK, `a list with number filters returns 200 (got ${quick.status})`);
+  const quickItems = (quick.body.items ?? []) as { cookTimeMinutes?: number; servings?: number }[];
+  check(
+    quickItems.every(
+      (item) =>
+        (item.cookTimeMinutes ?? 0) <= SMOKE_COOK_TIME_MINUTES &&
+        (item.servings ?? 0) >= SMOKE_SERVINGS,
+    ),
+    "a list with number filters returns only recipes inside the limits",
+  );
+
+  // A browser writes a space in a query string as "+".
+  const spaced = await request("GET", "/recipes?cuisines=middle+eastern,thai");
+  check(
+    spaced.status === HTTP_OK,
+    `a cuisine with a space, sent as "+", is accepted (got ${spaced.status})`,
+  );
+
+  const badMode = await request("GET", "/recipes?cuisineMode=maybe");
+  check(
+    badMode.status === HTTP_BAD_REQUEST,
+    `an unknown cuisineMode returns 400 (got ${badMode.status})`,
+  );
+  check(badMode.allowOrigin === "*", "the 400 of the list carries the CORS header");
+
+  const cuisines = await request("GET", "/cuisines");
+  check(cuisines.status === HTTP_OK, `cuisine counts return 200 with no token (got ${cuisines.status})`);
+  check(cuisines.allowOrigin === "*", "the cuisine counts carry the CORS header");
+  const counts = (cuisines.body.items ?? []) as { cuisine?: unknown; count?: unknown }[];
+  check(Array.isArray(cuisines.body.items), "cuisine counts return an items array");
+  check(
+    counts.every(
+      ({ cuisine, count }) =>
+        typeof cuisine === "string" && Number.isInteger(count) && (count as number) >= 1,
+    ),
+    "each cuisine count names a cuisine and holds at least one recipe",
+  );
+  const names = counts.map(({ cuisine }) => String(cuisine));
+  check(
+    names.every((name, index) => index === 0 || names[index - 1]! < name),
+    "the cuisine counts are in name order with no duplicate",
+  );
+};
+
 const commentChecks = async (recipeId: string): Promise<void> => {
   const posted = await request(
     "POST",
@@ -915,6 +992,7 @@ const main = async (): Promise<void> => {
     await commentChecks(recipeId);
     await ratingChecks(recipeId);
     await uploadChecks(recipeId);
+    await browseChecks();
 
     // 7. The owner deletes it.
     const removed = await request("DELETE", `/recipes/${recipeId}`, undefined, ownerToken);

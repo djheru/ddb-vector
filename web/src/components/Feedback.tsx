@@ -10,57 +10,72 @@ export const PageSpinner = ({ label }: { readonly label: string }) => (
   </div>
 );
 
+/**
+ * A state that is the whole page is its main heading (level 1). A state inside
+ * a page that has its own main heading is level 2.
+ */
+type StateHeadingLevel = 1 | 2;
+const STATE_HEADING = { 1: "h1", 2: "h2" } as const satisfies Record<StateHeadingLevel, "h1" | "h2">;
+
 interface ErrorPanelProps {
   readonly title: string;
   readonly message: string;
   readonly onRetry?: () => void;
   readonly action?: ReactNode;
+  readonly headingLevel?: StateHeadingLevel;
   readonly className?: string;
 }
 
 /** Says what went wrong and offers the next step. */
-export const ErrorPanel = ({ title, message, onRetry, action, className }: ErrorPanelProps) => (
-  <div
-    role="alert"
-    className={cx(
-      "flex flex-col items-start gap-3 rounded-panel border border-chili/25 bg-chili-soft/60 p-6 sm:flex-row sm:items-center sm:gap-5",
-      className,
-    )}
-  >
-    <CircleAlert className="size-6 shrink-0 text-chili" aria-hidden="true" />
-    <div className="flex-1">
-      <h2 className="font-sans text-base font-semibold tracking-normal text-ink">{title}</h2>
-      <p className="text-ink-soft">{message}</p>
+export const ErrorPanel = ({ title, message, onRetry, action, headingLevel = 2, className }: ErrorPanelProps) => {
+  const Heading = STATE_HEADING[headingLevel];
+  return (
+    <div
+      role="alert"
+      className={cx(
+        "flex flex-col items-start gap-3 rounded-panel border border-chili/25 bg-chili-soft/60 p-6 sm:flex-row sm:items-center sm:gap-5",
+        className,
+      )}
+    >
+      <CircleAlert className="size-6 shrink-0 text-chili" aria-hidden="true" />
+      <div className="flex-1">
+        <Heading className="font-sans text-base font-semibold tracking-normal text-ink">{title}</Heading>
+        <p className="text-ink-soft">{message}</p>
+      </div>
+      {onRetry && (
+        <Button variant="outline" size="sm" onClick={onRetry}>
+          Try again
+        </Button>
+      )}
+      {action}
     </div>
-    {onRetry && (
-      <Button variant="outline" size="sm" onClick={onRetry}>
-        Try again
-      </Button>
-    )}
-    {action}
-  </div>
-);
+  );
+};
 
 interface EmptyStateProps {
   readonly title: string;
   readonly body: string;
   readonly action?: ReactNode;
+  readonly headingLevel?: StateHeadingLevel;
   readonly className?: string;
 }
 
 /** An empty view is an invitation to act, not a dead end. */
-export const EmptyState = ({ title, body, action, className }: EmptyStateProps) => (
-  <div
-    className={cx(
-      "flex flex-col items-start gap-4 rounded-panel border border-dashed border-line-strong px-6 py-10 sm:px-10",
-      className,
-    )}
-  >
-    <h2 className="text-subheading text-ink">{title}</h2>
-    <p className="max-w-[52ch] text-ink-soft">{body}</p>
-    {action}
-  </div>
-);
+export const EmptyState = ({ title, body, action, headingLevel = 2, className }: EmptyStateProps) => {
+  const Heading = STATE_HEADING[headingLevel];
+  return (
+    <div
+      className={cx(
+        "flex flex-col items-start gap-4 rounded-panel border border-dashed border-line-strong px-6 py-10 sm:px-10",
+        className,
+      )}
+    >
+      <Heading className="text-subheading text-ink">{title}</Heading>
+      <p className="max-w-[52ch] text-ink-soft">{body}</p>
+      {action}
+    </div>
+  );
+};
 
 export const InlineError = ({ children }: { readonly children: ReactNode }) => (
   <p role="alert" className="flex items-start gap-2 text-sm text-chili">

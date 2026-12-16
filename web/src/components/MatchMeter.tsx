@@ -1,8 +1,12 @@
 import { cx } from "../lib/cx";
-import { matchBand, matchBandLabel, relativeMatch } from "../lib/match";
-
-const SEGMENTS = 5;
-const PERCENT = 100;
+import {
+  matchBand,
+  matchConfidence,
+  matchLabel,
+  METER_SEGMENTS,
+  meterFill,
+  relativeMatch,
+} from "../lib/match";
 
 interface MatchMeterProps {
   readonly similarity: number;
@@ -12,29 +16,31 @@ interface MatchMeterProps {
 }
 
 /**
- * How close a result is to the best result of the search, as five pips and a
- * named band. It never shows the raw score: see lib/match.ts.
+ * How close a result is to the best result of the search, as five segments
+ * and a named band. A search with no close result fills fewer segments. It
+ * never shows the raw score: see lib/match.ts.
  */
 export const MatchMeter = ({ similarity, bestSimilarity, className }: MatchMeterProps) => {
   const relative = relativeMatch(similarity, bestSimilarity);
-  const filled = Math.max(1, Math.round(relative * SEGMENTS));
-  const label = matchBandLabel(matchBand(relative));
+  const confidence = matchConfidence(bestSimilarity);
+  const filled = meterFill(relative, confidence);
+  const label = matchLabel(matchBand(relative), confidence);
 
   return (
     <div
       role="meter"
       aria-label="Match"
       aria-valuemin={0}
-      aria-valuemax={PERCENT}
-      aria-valuenow={Math.round(relative * PERCENT)}
+      aria-valuemax={METER_SEGMENTS}
+      aria-valuenow={filled}
       aria-valuetext={label}
       className={cx("inline-flex items-center gap-2.5", className)}
     >
       <span className="flex gap-1" aria-hidden="true">
-        {Array.from({ length: SEGMENTS }, (_, index) => (
+        {Array.from({ length: METER_SEGMENTS }, (_, index) => (
           <span
             key={index}
-            className={cx("h-2 w-4 rounded-full", index < filled ? "bg-leaf" : "bg-line")}
+            className={cx("h-2 w-4 rounded-full", index < filled ? "bg-leaf" : "bg-line-strong/45")}
           />
         ))}
       </span>

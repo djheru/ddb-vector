@@ -16,6 +16,16 @@ const publicApi = (): FakeApi => {
   return api;
 };
 
+/**
+ * The top bar. A `header` inside `main` is not a banner in a browser, but
+ * the role query of the test library counts every `header`.
+ */
+const topBar = (): HTMLElement => {
+  const bar = screen.getAllByRole("banner").find((header) => header.closest("main") === null);
+  if (!bar) throw new Error("The page has no top bar.");
+  return bar;
+};
+
 describe("the home page", () => {
   it("has one main heading, the craving form, the shelves, and the index", async () => {
     const api = publicApi();
@@ -41,12 +51,53 @@ describe("the home page", () => {
     expect(api.searchRecipes).toHaveBeenCalledWith({ query: "a warming stew, curry, or soup", topK: 5 });
   });
 
-  it("links a kitchen to a search that is limited to its cuisine", () => {
+  it("links a kitchen to the A to Z list of its cuisine, with no search words", async () => {
     renderWithApp(<App />, { api: publicApi(), route: "/" });
     const kitchens = screen.getByRole("region", { name: "Cook by kitchen" });
-    expect(within(kitchens).getByRole("link", { name: "Thai" })).toHaveAttribute(
+    expect(await within(kitchens).findByRole("link", { name: "Thai" })).toHaveAttribute(
       "href",
-      "/recipes?q=thai+cooking&cuisines=thai",
+      "/recipes?cuisines=thai",
+    );
+  });
+
+  it("shows only the kitchens that the catalog has, each with its number of recipes", async () => {
+    const api = publicApi();
+    api.listCuisines.mockResolvedValue({
+      items: [
+        { cuisine: "italian", count: 3 },
+        { cuisine: "nigerian", count: 4 },
+        { cuisine: "thai", count: 1 },
+      ],
+    });
+    renderWithApp(<App />, { api, route: "/" });
+    const kitchens = screen.getByRole("region", { name: "Cook by kitchen" });
+
+    expect(await within(kitchens).findByRole("link", { name: "Italian 3 recipes" })).toBeInTheDocument();
+    expect(within(kitchens).getByRole("link", { name: "Thai 1 recipe" })).toBeInTheDocument();
+    // Greek has a photo and no recipe. Nigerian has recipes and no photo.
+    expect(within(kitchens).getAllByRole("link")).toHaveLength(2);
+  });
+
+  it("leaves the kitchens out when the catalog has none of them", async () => {
+    const api = publicApi();
+    api.listCuisines.mockResolvedValue({ items: [{ cuisine: "nigerian", count: 4 }] });
+    renderWithApp(<App />, { api, route: "/" });
+
+    await waitFor(() =>
+      expect(screen.queryByRole("heading", { name: "Cook by kitchen" })).not.toBeInTheDocument(),
+    );
+  });
+
+  it("offers only the kitchens of the catalog in the craving form", async () => {
+    const api = publicApi();
+    api.listCuisines.mockResolvedValue({ items: [{ cuisine: "thai", count: 1 }] });
+    renderWithApp(<App />, { api, route: "/" });
+
+    await waitFor(() =>
+      expect(within(screen.getByLabelText("from")).getAllByRole("option").map((option) => option.textContent)).toEqual([
+        "any kitchen",
+        "the Thai kitchen",
+      ]),
     );
   });
 
@@ -106,6 +157,27 @@ describe("the shell", () => {
     expect(auth.signOut).toHaveBeenCalledOnce();
     expect(await screen.findByRole("link", { name: "Create account" })).toBeInTheDocument();
   });
+
+  it("keeps Add a recipe in the top bar, for the widths that have no rail", async () => {
+    renderWithApp(<App />, { api: publicApi(), route: "/credits", user: ADA });
+    await screen.findByText("Ada Okafor");
+    expect(within(topBar()).getByRole("link", { name: "Add a recipe" })).toHaveAttribute(
+      "href",
+      "/recipes/new",
+    );
+  });
+
+  it.each(["/recipes/new", "/me/recipes"])(
+    "leaves Add a recipe off the top bar on %s, where the page already has the action",
+    async (route) => {
+      const api = publicApi();
+      api.listMyRecipes.mockResolvedValue({ items: [] });
+      renderWithApp(<App />, { api, route, user: ADA });
+      await screen.findByText("Ada Okafor");
+      await waitFor(() => expect(currentLocation()).toBe(route));
+      expect(within(topBar()).queryByRole("link", { name: "Add a recipe" })).not.toBeInTheDocument();
+    },
+  );
 
   it("sends the top bar search to the results page", async () => {
     renderWithApp(<App />, { api: publicApi(), route: "/credits" });

@@ -44,6 +44,11 @@ describe("ResultRow", () => {
     expect(screen.getByText(/\(12 ratings\)/)).toBeInTheDocument();
   });
 
+  it("uses the heading level that its page asks for", () => {
+    renderWithApp(<ResultRow result={resultFixture()} bestSimilarity={0.4} headingLevel={2} />);
+    expect(screen.getByRole("heading", { level: 2, name: "Spaghetti Carbonara" })).toBeInTheDocument();
+  });
+
   it("names the match against the best result, and prints no score", () => {
     renderWithApp(<ResultRow result={resultFixture({ similarity: 0.2, distance: 0.8 })} bestSimilarity={0.4} />);
     expect(screen.getByRole("meter", { name: "Match" })).toHaveAttribute("aria-valuetext", "Related");

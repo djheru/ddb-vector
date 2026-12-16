@@ -1,12 +1,13 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Route, Routes } from "react-router";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { createApiError } from "../api/errors";
 import type { Recipe } from "../api/types";
 import type { AuthUser } from "../auth/types";
 import { ADA, BEN, createFakeApi, currentLocation, recipeFixture, renderWithApp } from "../test/utils";
 import type { FakeApi } from "../test/utils";
+import { installWakeLock, removeWakeLock } from "../test/wakeLock";
 import { RecipeDetailPage } from "./RecipeDetailPage";
 
 const routes = (
@@ -24,11 +25,15 @@ const apiFor = (recipe: Recipe): FakeApi => {
   return api;
 };
 
-const open = (recipe: Recipe, user: AuthUser | null = null) => {
+const open = (recipe: Recipe, user: AuthUser | null = null, search = "") => {
   const api = apiFor(recipe);
-  renderWithApp(routes, { api, route: `/recipes/${recipe.recipeId}`, user });
+  renderWithApp(routes, { api, route: `/recipes/${recipe.recipeId}${search}`, user });
   return { api };
 };
+
+afterEach(() => {
+  removeWakeLock();
+});
 
 const ADAS_RECIPE = recipeFixture({ ownerId: ADA.userId, ownerName: ADA.name });
 
@@ -71,18 +76,26 @@ describe("reading a recipe", () => {
     expect(screen.queryByText("0 min")).not.toBeInTheDocument();
   });
 
-  it("says that a cover photo is not a photo of the dish", async () => {
+  it("says nothing about the photo when the recipe has none: the cover does not look like a photo", async () => {
     open(recipeFixture());
-    expect(await screen.findByText(/The photo is a cover for Italian recipes\./)).toBeInTheDocument();
+    await screen.findByRole("heading", { level: 1 });
+    expect(screen.queryByRole("img", { name: /Photo of/ })).not.toBeInTheDocument();
+    expect(screen.queryByText(/photo/i)).not.toBeInTheDocument();
   });
 
-  it("describes the cook's own photo and adds no cover note", async () => {
-    open(recipeFixture({ imageUrl: "https://cdn.example.test/carbonara.jpg" }));
+  it("asks the owner for a photo when the recipe has none", async () => {
+    open(ADAS_RECIPE, ADA);
+    expect(await screen.findByText(/This recipe has no photo yet\./)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Add your photo" })).toHaveAttribute("href", "/recipes/carbonara/edit");
+  });
+
+  it("describes the cook's own photo and asks the owner for nothing", async () => {
+    open(recipeFixture({ ...ADAS_RECIPE, imageUrl: "https://cdn.example.test/carbonara.jpg" }), ADA);
     expect(await screen.findByRole("img", { name: "Photo of Spaghetti Carbonara" })).toHaveAttribute(
       "src",
       "https://cdn.example.test/carbonara.jpg",
     );
-    expect(screen.queryByText(/The photo is a cover/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Add your photo" })).not.toBeInTheDocument();
   });
 
   it("counts the ingredients that are set out", async () => {
@@ -91,12 +104,139 @@ describe("reading a recipe", () => {
     expect(screen.getByText("1 of 2 set out")).toBeInTheDocument();
   });
 
-  it("links the cuisine to a search for it", async () => {
+  it("links the cuisine to the A to Z list of that cuisine", async () => {
     open(recipeFixture());
-    expect(await screen.findByRole("link", { name: "Italian" })).toHaveAttribute(
-      "href",
-      "/recipes?q=italian+cooking&cuisines=italian",
-    );
+    expect(await screen.findByRole("link", { name: "Italian" })).toHaveAttribute("href", "/recipes?cuisines=italian");
+  });
+});
+
+describe("the ingredient ticks", () => {
+  it("go into the address, so a reload keeps them", async () => {
+    open(recipeFixture());
+    await userEvent.click(await screen.findByRole("checkbox", { name: "200 g pancetta" }));
+    expect(currentLocation()).toBe("/recipes/carbonara?have=1");
+    expect(screen.getByRole("checkbox", { name: "200 g pancetta" })).toBeChecked();
+  });
+
+  it("come from the address when the page opens", async () => {
+    open(recipeFixture(), null, "?have=0.1");
+    expect(await screen.findByRole("checkbox", { name: "400 g spaghetti" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "200 g pancetta" })).toBeChecked();
+    expect(screen.getByText("2 of 2 set out")).toBeInTheDocument();
+  });
+
+  it("leave the address when a tick is removed", async () => {
+    open(recipeFixture(), null, "?have=0.1");
+    await userEvent.click(await screen.findByRole("checkbox", { name: "400 g spaghetti" }));
+    expect(currentLocation()).toBe("/recipes/carbonara?have=1");
+  });
+
+  it("are all removed by Clear ticks", async () => {
+    open(recipeFixture(), null, "?have=0.1");
+    await userEvent.click(await screen.findByRole("button", { name: "Clear ticks" }));
+    expect(currentLocation()).toBe("/recipes/carbonara");
+    expect(screen.getByText("0 of 2 set out")).toBeInTheDocument();
+  });
+
+  it("ignore an ingredient that the recipe does not have", async () => {
+    open(recipeFixture(), null, "?have=7");
+    expect(await screen.findByText("0 of 2 set out")).toBeInTheDocument();
+  });
+});
+
+describe("cook mode", () => {
+  it("opens from the one amber action of the page, and keeps the ticks", async () => {
+    open(recipeFixture(), null, "?have=0");
+    const start = await screen.findByRole("link", { name: "Start cooking" });
+    expect(start).toHaveAttribute("href", "/recipes/carbonara?cook=1&have=0");
+
+    await userEvent.click(start);
+
+    expect(currentLocation()).toBe("/recipes/carbonara?cook=1&have=0");
+    expect(screen.getByRole("heading", { level: 1, name: "Spaghetti Carbonara" })).toBeInTheDocument();
+    expect(screen.getByText("Cook mode")).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "400 g spaghetti" })).toBeChecked();
+    expect(screen.queryByRole("link", { name: "Start cooking" })).not.toBeInTheDocument();
+  });
+
+  it("moves the focus to the recipe name, because the action that had it is gone", async () => {
+    open(recipeFixture());
+    await userEvent.click(await screen.findByRole("link", { name: "Start cooking" }));
+    expect(screen.getByRole("heading", { level: 1, name: "Spaghetti Carbonara" })).toHaveFocus();
+  });
+
+  it("shows the ingredients, the method, and the times, and nothing that is not for cooking", async () => {
+    const { api } = open(ADAS_RECIPE, ADA, "?cook=1");
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Spaghetti Carbonara" })).toBeInTheDocument();
+    expect(screen.getByText("Prep 10 min, cook 20 min, serves 4.")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Ingredients" })).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Method" })).getAllByRole("listitem")).toHaveLength(2);
+
+    expect(screen.queryByRole("heading", { name: /comments/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("radio", { name: "5 stars" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Edit recipe" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Classic Roman pasta/)).not.toBeInTheDocument();
+    expect(api.listComments).not.toHaveBeenCalled();
+    expect(api.getMyRating).not.toHaveBeenCalled();
+  });
+
+  it("leaves a time out of the line when the recipe does not have it", async () => {
+    const { prepTimeMinutes: _prep, servings: _servings, ...partial } = recipeFixture();
+    open(partial, null, "?cook=1");
+    expect(await screen.findByText("Cook 20 min.")).toBeInTheDocument();
+  });
+
+  it("keeps a tick that is made in cook mode after a return to the full recipe", async () => {
+    open(recipeFixture(), null, "?cook=1");
+    await userEvent.click(await screen.findByRole("checkbox", { name: "200 g pancetta" }));
+    expect(currentLocation()).toBe("/recipes/carbonara?cook=1&have=1");
+
+    const leave = screen.getByRole("link", { name: "Leave cook mode" });
+    expect(leave).toHaveAttribute("href", "/recipes/carbonara?have=1");
+    await userEvent.click(leave);
+
+    expect(currentLocation()).toBe("/recipes/carbonara?have=1");
+    expect(await screen.findByRole("link", { name: "Start cooking" })).toHaveFocus();
+    expect(screen.getByRole("checkbox", { name: "200 g pancetta" })).toBeChecked();
+    expect(screen.getByText(/Classic Roman pasta/)).toBeInTheDocument();
+  });
+
+  it("keeps the screen on, and says so", async () => {
+    const wakeLock = installWakeLock();
+    open(recipeFixture(), null, "?cook=1");
+    expect(await screen.findByText("The screen stays on.")).toBeInTheDocument();
+    expect(wakeLock.request).toHaveBeenCalledExactlyOnceWith("screen");
+  });
+
+  it("lets the screen turn off again after cook mode", async () => {
+    const wakeLock = installWakeLock();
+    open(recipeFixture(), null, "?cook=1");
+    await screen.findByText("The screen stays on.");
+
+    await userEvent.click(screen.getByRole("link", { name: "Leave cook mode" }));
+
+    await waitFor(() => expect(wakeLock.sentinels[0]?.released).toBe(true));
+    expect(wakeLock.request).toHaveBeenCalledOnce();
+  });
+
+  it("asks for no wake lock on the full recipe", async () => {
+    const wakeLock = installWakeLock();
+    open(recipeFixture());
+    await screen.findByRole("link", { name: "Start cooking" });
+    expect(wakeLock.request).not.toHaveBeenCalled();
+  });
+
+  it("says so when the browser cannot keep the screen on", async () => {
+    open(recipeFixture(), null, "?cook=1");
+    expect(await screen.findByText("This browser cannot keep the screen on.")).toBeInTheDocument();
+  });
+
+  it("says the same when the browser refuses", async () => {
+    const wakeLock = installWakeLock();
+    wakeLock.request.mockRejectedValue(new DOMException("Not allowed", "NotAllowedError"));
+    open(recipeFixture(), null, "?cook=1");
+    expect(await screen.findByText("This browser cannot keep the screen on.")).toBeInTheDocument();
   });
 });
 
@@ -106,7 +246,7 @@ describe("a recipe that cannot be shown", () => {
     api.getRecipe.mockRejectedValue(createApiError("not_found", 404, "Recipe not found"));
     renderWithApp(routes, { api, route: "/recipes/gone" });
 
-    expect(await screen.findByRole("heading", { name: "This recipe is not in the catalog" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "This recipe is not in the catalog" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Browse all recipes" })).toHaveAttribute("href", "/recipes");
   });
 
@@ -114,7 +254,7 @@ describe("a recipe that cannot be shown", () => {
     const api = apiFor(recipeFixture());
     api.getRecipe.mockRejectedValueOnce(createApiError("server", 500, "Internal server error"));
     renderWithApp(routes, { api, route: "/recipes/carbonara" });
-    expect(await screen.findByRole("heading", { name: "The recipe did not load" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "The recipe did not load" })).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
 
@@ -130,7 +270,6 @@ describe("owner tools", () => {
       "/recipes/carbonara/edit",
     );
     expect(screen.getByRole("button", { name: "Delete recipe" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Add your photo" })).toHaveAttribute("href", "/recipes/carbonara/edit");
   });
 
   it.each([

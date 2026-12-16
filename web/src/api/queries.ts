@@ -14,6 +14,7 @@ import { isApiError } from "./errors";
 import type { ApiErrorKind } from "./errors";
 import type {
   ListCommentsResponse,
+  ListFilters,
   MyRatingResponse,
   Recipe,
   RecipeInput,
@@ -48,7 +49,9 @@ const RECIPES_ROOT = "recipes";
 export const queryKeys = {
   recipes: [RECIPES_ROOT] as const,
   recipe: (recipeId: string) => ["recipe", recipeId] as const,
-  list: (pageSize: number) => [RECIPES_ROOT, "list", pageSize] as const,
+  list: (pageSize: number, filters: ListFilters = {}) =>
+    [RECIPES_ROOT, "list", pageSize, filters] as const,
+  cuisines: [RECIPES_ROOT, "cuisines"] as const,
   search: (request: SearchInput) => [RECIPES_ROOT, "search", request] as const,
   comments: (recipeId: string) => ["comments", recipeId] as const,
   personal: [PERSONAL_QUERY_ROOT] as const,
@@ -69,14 +72,43 @@ export const useRecipe = (recipeId: string) => {
   });
 };
 
-export const useRecipeList = (pageSize: number) => {
+interface ListOptions {
+  readonly filters?: ListFilters;
+  /** False while another view of the page owns the screen. */
+  readonly enabled?: boolean;
+}
+
+/**
+ * The A to Z list. With filters, a page can hold fewer recipes than
+ * `pageSize`, or none, and still have a next page: the API stops reading
+ * after a fixed amount of work. The list ends when there is no cursor.
+ */
+export const useRecipeList = (pageSize: number, { filters = {}, enabled = true }: ListOptions = {}) => {
   const api = useApi();
   return useInfiniteQuery({
-    queryKey: queryKeys.list(pageSize),
+    queryKey: queryKeys.list(pageSize, filters),
     queryFn: ({ pageParam }) =>
-      api.listRecipes({ pageSize, ...(pageParam !== undefined && { cursor: pageParam }) }),
+      api.listRecipes({
+        pageSize,
+        ...filters,
+        ...(pageParam !== undefined && { cursor: pageParam }),
+      }),
     initialPageParam: FIRST_PAGE,
     getNextPageParam: (lastPage): Cursor => lastPage.nextCursor,
+    enabled,
+  });
+};
+
+/**
+ * The cuisines of the catalog with their recipe counts. The key is under the
+ * recipes root, so a new, changed, or deleted recipe reads the counts again.
+ */
+export const useCuisineCounts = () => {
+  const api = useApi();
+  return useQuery({
+    queryKey: queryKeys.cuisines,
+    queryFn: () => api.listCuisines(),
+    select: (data) => data.items,
   });
 };
 

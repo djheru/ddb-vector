@@ -12,12 +12,21 @@ import {
   resultFixture,
 } from "../test/utils";
 import type { FakeApi } from "../test/utils";
-import { groupByInitial, RecipesPage } from "./RecipesPage";
+import { stubViewport } from "../test/viewport";
+import { groupByInitial, LETTER_HEADINGS_MIN_RECIPES, RecipesPage } from "./RecipesPage";
 
 const named = (name: string, overrides: Partial<Recipe> = {}): Recipe =>
   recipeFixture({ recipeId: name.toLowerCase().replace(/\s+/g, "-"), name, ...overrides });
 
 const CATALOG = [named("Butter Chicken", { cuisine: "indian" }), named("Chana Masala"), named("Chicken Tinga Tacos")];
+
+const CUISINES = {
+  items: [
+    { cuisine: "indian", count: 2 },
+    { cuisine: "mexican", count: 1 },
+    { cuisine: "thai", count: 2 },
+  ],
+};
 
 const searchOf = (overrides: Partial<SearchResponse> = {}): SearchResponse => ({
   query: "soup",
@@ -39,12 +48,24 @@ const BackButton = () => {
   );
 };
 
+/** The cuisine counts do not load here, so the panel offers the usual cuisines by name. */
 const apiWith = (): FakeApi => {
   const api = createFakeApi();
   api.listRecipes.mockResolvedValue({ items: CATALOG });
   api.searchRecipes.mockResolvedValue(searchOf());
   return api;
 };
+
+const apiWithCuisines = (): FakeApi => {
+  const api = apiWith();
+  api.listCuisines.mockResolvedValue(CUISINES);
+  return api;
+};
+
+const tileNames = (level: 2 | 3): string[] =>
+  screen
+    .getAllByRole("article")
+    .map((tile) => within(tile).getByRole("heading", { level }).textContent ?? "");
 
 describe("groupByInitial", () => {
   it("groups neighbors that share a first letter", () => {
@@ -69,14 +90,15 @@ describe("groupByInitial", () => {
 });
 
 describe("the A to Z list", () => {
-  it("shows the catalog in the order the API returns it", async () => {
+  it("shows the catalog in the order the API returns it, under one page heading", async () => {
     const api = apiWith();
     renderWithApp(<RecipesPage />, { api, route: "/recipes" });
 
-    expect(await screen.findByRole("heading", { name: "All recipes, A to Z" })).toBeInTheDocument();
-    const names = (await screen.findAllByRole("heading", { level: 3 })).map((heading) => heading.textContent);
-    expect(names).toEqual(["Butter Chicken", "Chana Masala", "Chicken Tinga Tacos"]);
+    expect(await screen.findByRole("heading", { level: 1, name: "All recipes, A to Z" })).toBeInTheDocument();
+    await screen.findByRole("heading", { name: "Butter Chicken" });
+    expect(tileNames(2)).toEqual(["Butter Chicken", "Chana Masala", "Chicken Tinga Tacos"]);
     expect(screen.getByText("3 recipes shown.")).toBeInTheDocument();
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
     expect(api.listRecipes).toHaveBeenCalledExactlyOnceWith({ pageSize: 24 });
     expect(api.searchRecipes).not.toHaveBeenCalled();
   });
@@ -117,11 +139,12 @@ describe("the A to Z list", () => {
     await waitFor(() => expect(second.listRecipes).toHaveBeenCalledWith({ pageSize: 24 }));
   });
 
-  it("says so when the catalog is empty", async () => {
+  it("invites the first recipe when the catalog is empty", async () => {
     const api = apiWith();
     api.listRecipes.mockResolvedValue({ items: [] });
     renderWithApp(<RecipesPage />, { api, route: "/recipes" });
     expect(await screen.findByRole("heading", { name: "The catalog is empty" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Add the first recipe" })).toHaveAttribute("href", "/recipes/new");
   });
 
   it("offers a retry when the catalog does not load", async () => {
@@ -134,16 +157,130 @@ describe("the A to Z list", () => {
 
     expect(await screen.findByRole("heading", { name: "Butter Chicken" })).toBeInTheDocument();
   });
+});
 
-  it("keeps the filters behind a button until there is a search", async () => {
-    renderWithApp(<RecipesPage />, { api: apiWith(), route: "/recipes" });
-    const toggle = screen.getByRole("button", { name: "Filters" });
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
+describe("letters in the A to Z list", () => {
+  const many = (count: number): Recipe[] =>
+    Array.from({ length: count }, (_, index) =>
+      named(`${index < count / 2 ? "Apple" : "Barley"} dish ${String(index).padStart(2, "0")}`),
+    );
 
-    await userEvent.click(toggle);
+  it("shows no letter for a short list: a letter for each recipe or two is noise", async () => {
+    const api = apiWith();
+    renderWithApp(<RecipesPage />, { api, route: "/recipes" });
+    await screen.findByRole("heading", { name: "Butter Chicken" });
 
-    expect(toggle).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByText(/Filters narrow a search\./)).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "B" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/^\d+ recipes?$/)).not.toBeInTheDocument();
+  });
+
+  it("opens each first letter with a heading when the list is long", async () => {
+    const api = apiWith();
+    api.listRecipes.mockResolvedValue({ items: many(LETTER_HEADINGS_MIN_RECIPES) });
+    renderWithApp(<RecipesPage />, { api, route: "/recipes?pageSize=48" });
+
+    await screen.findByRole("heading", { level: 2, name: "A" });
+    const list = screen.getByRole("region", { name: "All recipes, A to Z" });
+    const letters = within(list).getAllByRole("heading", { level: 2 });
+    expect(letters.map((heading) => heading.textContent)).toEqual(["A", "B"]);
+    // A recipe is one level below its letter.
+    expect(tileNames(3)).toHaveLength(LETTER_HEADINGS_MIN_RECIPES);
+    const groupA = screen.getByRole("region", { name: "A" });
+    expect(within(groupA).getAllByRole("article")).toHaveLength(LETTER_HEADINGS_MIN_RECIPES / 2);
+    expect(within(groupA).getByText(`${LETTER_HEADINGS_MIN_RECIPES / 2} recipes`)).toBeInTheDocument();
+  });
+});
+
+describe("filters with no search words", () => {
+  it("narrows the A to Z list, and runs no search", async () => {
+    const api = apiWith();
+    renderWithApp(<RecipesPage />, { api, route: "/recipes?cuisines=thai&maxPrep=20&maxCook=30&minServings=2" });
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Thai recipes, A to Z" })).toBeInTheDocument();
+    expect(api.listRecipes).toHaveBeenCalledExactlyOnceWith({
+      pageSize: 24,
+      cuisines: ["thai"],
+      maxPrepTimeMinutes: 20,
+      maxCookTimeMinutes: 30,
+      minServings: 2,
+    });
+    expect(api.searchRecipes).not.toHaveBeenCalled();
+  });
+
+  it("sends an exclude list with its mode", async () => {
+    const api = apiWith();
+    renderWithApp(<RecipesPage />, { api, route: "/recipes?not=italian,french" });
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Filtered recipes, A to Z" })).toBeInTheDocument();
+    expect(api.listRecipes).toHaveBeenCalledExactlyOnceWith({
+      pageSize: 24,
+      cuisines: ["french", "italian"],
+      cuisineMode: "exclude",
+    });
+  });
+
+  it("applies a filter to the list at once and keeps it in the address", async () => {
+    const api = apiWith();
+    renderWithApp(<RecipesPage />, { api, route: "/recipes" });
+    await screen.findByRole("heading", { name: "Butter Chicken" });
+
+    await userEvent.selectOptions(screen.getByLabelText("Max cook time"), "30 min");
+
+    await waitFor(() =>
+      expect(api.listRecipes).toHaveBeenLastCalledWith({ pageSize: 24, maxCookTimeMinutes: 30 }),
+    );
+    expect(currentLocation()).toBe("/recipes?maxCook=30");
+    expect(screen.getByRole("button", { name: /Cook 30 min or less/ })).toBeInTheDocument();
+    expect(api.searchRecipes).not.toHaveBeenCalled();
+  });
+
+  it("offers the cuisines of the catalog with their counts", async () => {
+    const api = apiWithCuisines();
+    renderWithApp(<RecipesPage />, { api, route: "/recipes" });
+
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Thai 2 recipes" }));
+
+    await waitFor(() => expect(api.listRecipes).toHaveBeenLastCalledWith({ pageSize: 24, cuisines: ["thai"] }));
+    expect(screen.queryByRole("checkbox", { name: /^Greek/ })).not.toBeInTheDocument();
+    expect(api.listCuisines).toHaveBeenCalledTimes(1);
+  });
+
+  it("has no page size for search results: the list has its own", async () => {
+    renderWithApp(<RecipesPage />, { api: apiWith(), route: "/recipes?maxCook=30" });
+    await screen.findByRole("heading", { name: "Butter Chicken" });
+    expect(screen.queryByLabelText("Results per page")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Per page")).toBeInTheDocument();
+  });
+
+  it("offers to clear the filters when no recipe fits", async () => {
+    const api = apiWith();
+    api.listRecipes.mockResolvedValueOnce({ items: [] });
+    renderWithApp(<RecipesPage />, { api, route: "/recipes?cuisines=thai&maxCook=15" });
+    const empty = await screen.findByRole("heading", { name: "No recipe fits these filters" });
+
+    const panel = empty.parentElement;
+    if (!panel) throw new Error("the empty state has no panel");
+    await userEvent.click(within(panel).getByRole("button", { name: "Clear filters" }));
+
+    expect(await screen.findByRole("heading", { level: 1, name: "All recipes, A to Z" })).toBeInTheDocument();
+    expect(currentLocation()).toBe("/recipes");
+  });
+
+  it("keeps looking when a page has no fit and the catalog has more", async () => {
+    const api = apiWith();
+    api.listRecipes.mockResolvedValueOnce({ items: [], nextCursor: "page-2" });
+    renderWithApp(<RecipesPage />, { api, route: "/recipes?cuisines=thai" });
+
+    expect(
+      await screen.findByText("No recipe fits in the part of the catalog that was read. More of it is left."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "No recipe fits these filters" })).not.toBeInTheDocument();
+    api.listRecipes.mockResolvedValueOnce({ items: [named("Green Curry", { cuisine: "thai" })] });
+
+    await userEvent.click(screen.getByRole("button", { name: "Show more recipes" }));
+
+    expect(await screen.findByRole("heading", { name: "Green Curry" })).toBeInTheDocument();
+    expect(api.listRecipes).toHaveBeenLastCalledWith({ pageSize: 24, cuisines: ["thai"], cursor: "page-2" });
   });
 });
 
@@ -155,7 +292,8 @@ describe("a search", () => {
       route: "/recipes?q=soup&cuisines=thai,japanese&maxPrep=20&maxCook=30&minServings=2&topK=15",
     });
 
-    expect(await screen.findByRole("heading", { name: "Closest to “soup”" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "Closest to “soup”" })).toBeInTheDocument();
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
     expect(api.searchRecipes).toHaveBeenCalledExactlyOnceWith({
       query: "soup",
       topK: 15,
@@ -185,22 +323,40 @@ describe("a search", () => {
     );
   });
 
-  it("ranks results and names the match relative to the best one", async () => {
+  it("ranks results and names each match relative to the best one", async () => {
     renderWithApp(<RecipesPage />, { api: apiWith(), route: "/recipes?q=soup" });
 
     await screen.findByRole("heading", { name: "Vegetable Miso Ramen" });
     const results = screen.getAllByRole("article");
-    expect(results.map((row) => within(row).getByRole("heading").textContent)).toEqual([
+    expect(results.map((row) => within(row).getByRole("heading", { level: 2 }).textContent)).toEqual([
       "Vegetable Miso Ramen",
       "Spicy Chicken Stew",
       "Greek Salad",
     ]);
     expect(results.map((row) => within(row).getByRole("meter").getAttribute("aria-valuetext"))).toEqual([
-      "Closest match",
-      "Strong match",
+      "Top match",
+      "Close",
       "Related",
     ]);
     expect(screen.getByText("3 recipes, best match first.")).toBeInTheDocument();
+  });
+
+  it("says so when nothing is very close, and calls no row a match", async () => {
+    const api = apiWith();
+    api.searchRecipes.mockResolvedValue(
+      searchOf({
+        results: [
+          resultFixture({ recipeId: "stew", name: "Spicy Chicken Stew", similarity: 0.21 }),
+          resultFixture({ recipeId: "risotto", name: "Mushroom Risotto", similarity: 0.15 }),
+        ],
+      }),
+    );
+    renderWithApp(<RecipesPage />, { api, route: "/recipes?q=soup" });
+
+    expect(await screen.findByText("Nothing very close. These are the nearest 2 recipes.")).toBeInTheDocument();
+    const meters = screen.getAllByRole("meter");
+    expect(meters.map((meter) => meter.getAttribute("aria-valuetext"))).toEqual(["Nearest", "Related"]);
+    expect(meters.map((meter) => meter.getAttribute("aria-valuenow"))).toEqual(["3", "2"]);
   });
 
   it("never prints the similarity or the distance as a number", async () => {
@@ -229,7 +385,7 @@ describe("a search", () => {
     renderWithApp(<RecipesPage />, { api, route: "/recipes?q=soup" });
     await screen.findByRole("heading", { name: "Closest to “soup”" });
 
-    await userEvent.click(screen.getByRole("checkbox", { name: "Thai" }));
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Thai" }));
     await userEvent.selectOptions(screen.getByLabelText("Max cook time"), "30 min");
 
     await waitFor(() =>
@@ -247,6 +403,7 @@ describe("a search", () => {
     const api = apiWith();
     renderWithApp(<RecipesPage />, { api, route: "/recipes?q=soup" });
     await screen.findByRole("heading", { name: "Vegetable Miso Ramen" });
+    await screen.findByRole("checkbox", { name: "Italian" });
 
     // Three changes in one task, as fast taps arrive on a slow device. Each one
     // must build on the one before. This fails if the router uses transitions.
@@ -345,15 +502,6 @@ describe("a search", () => {
     expect(api.searchRecipes).toHaveBeenLastCalledWith({ query: "soup", topK: 10, cursor: "next-1" });
   });
 
-  it("suggests looser filters when nothing matches a filtered search", async () => {
-    const api = apiWith();
-    api.searchRecipes.mockResolvedValue(searchOf({ results: [] }));
-    renderWithApp(<RecipesPage />, { api, route: "/recipes?q=soup&cuisines=thai" });
-
-    expect(await screen.findByRole("heading", { name: "Nothing matched that craving" })).toBeInTheDocument();
-    expect(screen.getByText(/The filters may be too narrow\./)).toBeInTheDocument();
-  });
-
   it("offers a retry when the search fails", async () => {
     const api = apiWith();
     api.searchRecipes.mockRejectedValueOnce(createApiError("server", 500, "Internal server error"));
@@ -365,15 +513,139 @@ describe("a search", () => {
     expect(await screen.findByRole("heading", { name: "Vegetable Miso Ramen" })).toBeInTheDocument();
   });
 
-  it("goes back to the A to Z list and keeps no search words", async () => {
+  it("clears the search words, keeps the filters, and shows the filtered list", async () => {
     const api = apiWith();
-    renderWithApp(<RecipesPage />, { api, route: "/recipes?q=soup" });
+    renderWithApp(<RecipesPage />, { api, route: "/recipes?q=soup&cuisines=thai" });
     await screen.findByRole("heading", { name: "Closest to “soup”" });
 
-    await userEvent.click(screen.getByRole("button", { name: "Back to A to Z" }));
+    await userEvent.click(screen.getByRole("button", { name: "Clear search" }));
 
-    expect(await screen.findByRole("heading", { name: "All recipes, A to Z" })).toBeInTheDocument();
-    expect(currentLocation()).toBe("/recipes");
+    expect(await screen.findByRole("heading", { level: 1, name: "Thai recipes, A to Z" })).toBeInTheDocument();
+    expect(currentLocation()).toBe("/recipes?cuisines=thai");
     expect(screen.getByLabelText("Describe what you want to cook")).toHaveValue("");
+    expect(api.listRecipes).toHaveBeenLastCalledWith({ pageSize: 24, cuisines: ["thai"] });
+  });
+
+  it("has no control to clear a search when there is none", async () => {
+    renderWithApp(<RecipesPage />, { api: apiWith(), route: "/recipes" });
+    await screen.findByRole("heading", { name: "Butter Chicken" });
+    expect(screen.queryByRole("button", { name: "Clear search" })).not.toBeInTheDocument();
+  });
+});
+
+describe("a search with no result", () => {
+  const emptyApi = (): FakeApi => {
+    const api = apiWith();
+    api.searchRecipes.mockResolvedValue(searchOf({ results: [] }));
+    return api;
+  };
+
+  it("says it once, in the page heading", async () => {
+    renderWithApp(<RecipesPage />, { api: emptyApi(), route: "/recipes?q=birthday+cake" });
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Nothing close to “birthday cake”" })).toBeInTheDocument();
+    const results = screen.getByRole("region", { name: "Nothing close to “birthday cake”" });
+    expect(within(results).getAllByRole("heading")).toHaveLength(1);
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    expect(screen.queryByRole("heading", { name: /Closest to/ })).not.toBeInTheDocument();
+    expect(screen.getByText("No recipe in the catalog is near these words.")).toBeInTheDocument();
+  });
+
+  it("offers the next steps: add the recipe, try an example, or browse all", async () => {
+    const api = emptyApi();
+    renderWithApp(<RecipesPage />, { api, route: "/recipes?q=birthday+cake" });
+    await screen.findByRole("heading", { name: "Nothing close to “birthday cake”" });
+
+    expect(screen.getByRole("link", { name: "Add this recipe" })).toHaveAttribute("href", "/recipes/new");
+    const examples = within(screen.getByRole("list", { name: "Or try one of these" })).getAllByRole("link");
+    expect(examples.length).toBeGreaterThanOrEqual(2);
+    for (const example of examples) {
+      expect(example.getAttribute("href")).toMatch(/^\/recipes\?q=/);
+    }
+    expect(screen.queryByRole("button", { name: "Remove the filters" })).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Browse all recipes" }));
+
+    expect(await screen.findByRole("heading", { level: 1, name: "All recipes, A to Z" })).toBeInTheDocument();
+    expect(currentLocation()).toBe("/recipes");
+  });
+
+  it("offers to remove the filters first when the search has filters", async () => {
+    const api = emptyApi();
+    renderWithApp(<RecipesPage />, { api, route: "/recipes?q=soup&cuisines=thai&maxCook=15" });
+    await screen.findByRole("heading", { name: "Nothing close to “soup”" });
+    expect(screen.getByText("No recipe fits both these words and the filters.")).toBeInTheDocument();
+    api.searchRecipes.mockResolvedValue(searchOf());
+
+    await userEvent.click(screen.getByRole("button", { name: "Remove the filters" }));
+
+    expect(await screen.findByRole("heading", { name: "Closest to “soup”" })).toBeInTheDocument();
+    expect(currentLocation()).toBe("/recipes?q=soup");
+  });
+});
+
+describe("the filters on a wide screen", () => {
+  it("are beside the results, with no button to open them", async () => {
+    renderWithApp(<RecipesPage />, { api: apiWith(), route: "/recipes" });
+    await screen.findByRole("heading", { name: "Butter Chicken" });
+
+    const panel = screen.getByRole("complementary", { name: "Filters" });
+    expect(within(panel).getByLabelText("Max cook time")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Filters/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+});
+
+describe("the filters on a phone", () => {
+  it("open in a sheet, apply at once, and close with the result count", async () => {
+    stubViewport(false);
+    const api = apiWith();
+    renderWithApp(<RecipesPage />, { api, route: "/recipes?q=soup" });
+    await screen.findByRole("heading", { name: "Vegetable Miso Ramen" });
+    expect(screen.queryByRole("complementary", { name: "Filters" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Max cook time")).not.toBeInTheDocument();
+
+    const open = screen.getByRole("button", { name: "Filters" });
+    expect(open).toHaveAttribute("aria-haspopup", "dialog");
+    await userEvent.click(open);
+
+    const sheet = screen.getByRole("dialog", { name: "Filters" });
+    api.searchRecipes.mockResolvedValue(searchOf({ results: searchOf().results.slice(0, 2) }));
+    await userEvent.selectOptions(within(sheet).getByLabelText("Serves at least"), "4");
+
+    await waitFor(() => expect(currentLocation()).toBe("/recipes?q=soup&minServings=4"));
+    const show = await within(sheet).findByRole("button", { name: "Show 2 recipes" });
+    await userEvent.click(show);
+
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Filters" })).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Filters (1)" })).toBeInTheDocument();
+  });
+
+  it("says in the sheet when more results are available, and when no recipe fits", async () => {
+    stubViewport(false);
+    const api = apiWith();
+    api.listRecipes.mockResolvedValue({ items: CATALOG, nextCursor: "page-2" });
+    renderWithApp(<RecipesPage />, { api, route: "/recipes" });
+    await screen.findByRole("heading", { name: "Butter Chicken" });
+
+    await userEvent.click(screen.getByRole("button", { name: "Filters" }));
+    const sheet = screen.getByRole("dialog", { name: "Filters" });
+    expect(within(sheet).getByRole("button", { name: "Show 3 or more recipes" })).toBeInTheDocument();
+
+    api.listRecipes.mockResolvedValue({ items: [] });
+    await userEvent.selectOptions(within(sheet).getByLabelText("Max cook time"), "15 min");
+
+    expect(await within(sheet).findByRole("button", { name: "No recipe fits" })).toBeInTheDocument();
+  });
+
+  it("closes the sheet with its close button", async () => {
+    stubViewport(false);
+    renderWithApp(<RecipesPage />, { api: apiWith(), route: "/recipes" });
+    await screen.findByRole("heading", { name: "Butter Chicken" });
+    await userEvent.click(screen.getByRole("button", { name: "Filters" }));
+
+    await userEvent.click(within(screen.getByRole("dialog", { name: "Filters" })).getByRole("button", { name: "Close filters" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Filters" })).not.toBeInTheDocument());
   });
 });

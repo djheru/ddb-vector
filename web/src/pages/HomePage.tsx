@@ -1,12 +1,13 @@
 import { Link } from "react-router";
 import { describeError } from "../api/errors";
-import { useRecipeList } from "../api/queries";
+import { useCuisineCounts, useRecipeList } from "../api/queries";
 import { ButtonLink } from "../components/Button";
 import { CravingSearch } from "../components/CravingSearch";
 import { TextSkeleton } from "../components/Feedback";
 import { Shelf } from "../components/Shelf";
 import type { ShelfDefinition } from "../components/Shelf";
 import { cuisineLabel } from "../lib/cuisines";
+import { cx } from "../lib/cx";
 import { searchHref } from "../lib/searchParams";
 import { usePageTitle } from "../lib/usePageTitle";
 
@@ -28,6 +29,7 @@ const SHELVES: readonly ShelfDefinition[] = [
   },
 ];
 
+/** The cuisines that have a photo in public/images. */
 const FEATURED_CUISINES = [
   "italian",
   "mexican",
@@ -39,39 +41,72 @@ const FEATURED_CUISINES = [
   "korean",
 ] as const;
 
-const CuisineStrip = () => (
-  <section aria-labelledby="by-cuisine">
-    <h2 id="by-cuisine" className="text-heading">
-      Cook by kitchen
-    </h2>
-    <ul className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-8">
-      {FEATURED_CUISINES.map((cuisine) => (
-        <li key={cuisine}>
-          <Link
-            to={searchHref({
-              q: `${cuisine} cooking`,
-              cuisineMode: "include",
-              cuisines: [cuisine],
-            })}
-            className="group relative block aspect-[4/3] overflow-hidden rounded-photo bg-rail xl:aspect-[3/4]"
-          >
-            <img
-              src={`/images/cuisine-${cuisine}.jpg`}
-              alt=""
-              loading="lazy"
-              decoding="async"
-              className="absolute inset-0 size-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.05]"
-            />
-            <span aria-hidden="true" className="photo-scrim absolute inset-0" />
-            <span className="absolute inset-x-0 bottom-0 p-3.5 font-display text-xl text-rail-text">
-              {cuisineLabel(cuisine)}
-            </span>
-          </Link>
-        </li>
-      ))}
-    </ul>
-  </section>
-);
+const KITCHEN_SKELETONS = 4;
+const KITCHEN_GRID = "mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4 xl:flex";
+const KITCHEN_CELL = "xl:max-w-72 xl:flex-1";
+const KITCHEN_FRAME = "relative block aspect-[4/3] overflow-hidden rounded-photo bg-rail xl:aspect-[3/4]";
+
+/**
+ * One tile for each featured cuisine that the catalog has. A tile opens the A
+ * to Z list of its cuisine: a filter with no search words. When the counts do
+ * not load, every featured cuisine is shown with no count.
+ */
+const CuisineStrip = () => {
+  const counts = useCuisineCounts();
+  const countOf = new Map((counts.data ?? []).map(({ cuisine, count }) => [cuisine, count]));
+  const kitchens = counts.isSuccess
+    ? FEATURED_CUISINES.filter((cuisine) => countOf.has(cuisine))
+    : FEATURED_CUISINES;
+
+  if (counts.isSuccess && kitchens.length === 0) return null;
+
+  return (
+    <section aria-labelledby="by-cuisine">
+      <h2 id="by-cuisine" className="text-heading">
+        Cook by kitchen
+      </h2>
+      {counts.isPending ? (
+        <div role="status" aria-label="Loading the kitchens" className={KITCHEN_GRID}>
+          {Array.from({ length: KITCHEN_SKELETONS }, (_, index) => (
+            <div key={index} className={cx(KITCHEN_CELL, KITCHEN_FRAME, "animate-pulse-soft bg-sunken")} />
+          ))}
+        </div>
+      ) : (
+        <ul className={KITCHEN_GRID}>
+          {kitchens.map((cuisine) => {
+            const count = countOf.get(cuisine);
+            const label = cuisineLabel(cuisine);
+            const amount = count === undefined ? undefined : `${count} ${count === 1 ? "recipe" : "recipes"}`;
+            return (
+              <li key={cuisine} className={KITCHEN_CELL}>
+                <Link
+                  to={searchHref({ q: "", cuisineMode: "include", cuisines: [cuisine] })}
+                  // The two lines of the tile are one name. The label keeps the space between them.
+                  aria-label={amount === undefined ? label : `${label} ${amount}`}
+                  className={cx("group", KITCHEN_FRAME)}
+                >
+                  <img
+                    src={`/images/cuisine-${cuisine}.jpg`}
+                    alt=""
+                    loading="lazy"
+                    decoding="async"
+                    className="absolute inset-0 size-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.05]"
+                  />
+                  <span aria-hidden="true" className="photo-scrim absolute inset-0" />
+                  <span className="absolute inset-x-0 bottom-0 flex flex-col p-3.5 text-rail-text">
+                    <span className="font-display text-xl">{label}</span>
+                    {/* The space is not drawn. It keeps the two lines apart for a program that reads the text. */}{" "}
+                    {amount !== undefined && <span className="text-sm text-rail-text/80">{amount}</span>}
+                  </span>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+};
 
 /** The start of the A to Z list, set as an index, not as more photos. */
 const IndexTeaser = () => {
@@ -145,7 +180,8 @@ const ContributeBand = () => (
         Write it down once, with a photo. Other cooks can find it by describing what they feel like
         eating, then rate it and tell you how it went.
       </p>
-      <ButtonLink to="/recipes/new" variant="lamp" size="lg" className="mt-7">
+      {/* The amber action of this page is the craving form at its top. */}
+      <ButtonLink to="/recipes/new" variant="paper" size="lg" className="mt-7">
         Add a recipe
       </ButtonLink>
     </div>

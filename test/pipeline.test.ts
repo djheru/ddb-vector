@@ -282,6 +282,7 @@ describe("pipeline stack", () => {
             Source?: { BuildSpec?: string };
             Environment?: {
               Image?: string;
+              ComputeType?: string;
               EnvironmentVariables?: { Name?: string; Value?: string }[];
             };
           };
@@ -291,6 +292,10 @@ describe("pipeline stack", () => {
     expect(projects).toHaveLength(1);
     const environment = projects[0]?.Properties?.Environment;
     expect(environment?.Image).toBe(`mcr.microsoft.com/playwright:v${version}-noble`);
+    // Playwright starts one worker for each two CPUs. The specs run in three
+    // browser engines (about 400 tests), and the default machine (2 vCPUs)
+    // gives them one worker. 8 vCPUs give four workers.
+    expect(environment?.ComputeType).toBe("BUILD_GENERAL1_LARGE");
     // CI makes the Playwright configuration start its own server and retry.
     expect(environment?.EnvironmentVariables).toContainEqual(
       expect.objectContaining({ Name: "CI", Value: "true" }),

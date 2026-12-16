@@ -1,0 +1,33 @@
+meta {
+  name: List Cuisines
+  type: http
+  seq: 17
+}
+
+get {
+  url: {{baseUrl}}/cuisines
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+}
+
+tests {
+  test("items is an array of cuisines with counts", function () {
+    const items = res.getBody().items;
+    expect(items).to.be.an("array");
+    items.forEach(function (item) {
+      expect(item.cuisine).to.be.a("string");
+      expect(item.count).to.be.at.least(1);
+    });
+  });
+
+  test("items are ordered by cuisine", function () {
+    const items = res.getBody().items;
+    for (let i = 1; i < items.length; i++) {
+      expect(items[i - 1].cuisine < items[i].cuisine).to.equal(true);
+    }
+  });
+}

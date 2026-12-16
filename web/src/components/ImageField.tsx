@@ -123,7 +123,7 @@ export const ImageField = ({
             {uploading ? "Uploading the photo" : "Add a photo"}
           </span>
           <span className="max-w-[36ch] text-sm text-ink-faint">
-            A recipe with no photo shows a cover for its cuisine.
+            A recipe with no photo shows a cover of colour and type.
           </span>
         </label>
       )}

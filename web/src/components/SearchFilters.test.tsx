@@ -5,17 +5,28 @@ import { describe, expect, it, vi } from "vitest";
 import { CUISINE_FILTER_MAX_ITEMS, EMPTY_SEARCH } from "../lib/searchParams";
 import type { SearchState } from "../lib/searchParams";
 import { SearchFilters } from "./SearchFilters";
+import type { CuisineChoices } from "./SearchFilters";
 
 const SEARCH: SearchState = { ...EMPTY_SEARCH, q: "soup" };
 
+const CATALOG: CuisineChoices = {
+  status: "ready",
+  counts: [
+    { cuisine: "italian", count: 1 },
+    { cuisine: "middle eastern", count: 3 },
+    { cuisine: "thai", count: 2 },
+  ],
+};
+
 /** Holds the state, as the recipes page does through the address. */
-const setup = (initial: SearchState = SEARCH) => {
+const setup = (initial: SearchState = SEARCH, cuisineChoices?: CuisineChoices) => {
   const onChange = vi.fn<(next: SearchState) => void>();
   const Harness = () => {
     const [state, setState] = useState(initial);
     return (
       <SearchFilters
         state={state}
+        cuisineChoices={cuisineChoices}
         onChange={(next) => {
           onChange(next);
           setState(next);
@@ -57,7 +68,7 @@ describe("cuisine filters", () => {
 
   it("returns to no cuisine filter when the last one is cleared", async () => {
     const { latest } = setup({ ...SEARCH, cuisineMode: "exclude", cuisines: ["thai"] });
-    await userEvent.click(screen.getByRole("checkbox", { name: "Thai" }));
+    await userEvent.click(screen.getByRole("checkbox", { name: "Not Thai" }));
     expect(latest()).toMatchObject({ cuisineMode: "any", cuisines: [] });
   });
 
@@ -88,6 +99,70 @@ describe("cuisine filters", () => {
   });
 });
 
+describe("cuisines of the catalog", () => {
+  it("offers the cuisines that the catalog has, each with its number of recipes", () => {
+    setup(SEARCH, CATALOG);
+    const names = screen.getAllByRole("checkbox").map((box) => box.getAttribute("aria-label"));
+    expect(names).toEqual(["Italian 1 recipe", "Middle Eastern 3 recipes", "Thai 2 recipes"]);
+    expect(screen.getByRole("checkbox", { name: "Thai 2 recipes" }).closest("label")).toHaveTextContent("Thai2");
+  });
+
+  it("does not offer a cuisine that no recipe has", () => {
+    setup(SEARCH, CATALOG);
+    expect(screen.queryByRole("checkbox", { name: /^Greek/ })).not.toBeInTheDocument();
+  });
+
+  it("keeps a selected cuisine that the catalog does not have, so it can be cleared", async () => {
+    const { latest } = setup({ ...SEARCH, cuisineMode: "include", cuisines: ["greek"] }, CATALOG);
+    const greek = screen.getByRole("checkbox", { name: "Greek" });
+    expect(greek).toBeChecked();
+    await userEvent.click(greek);
+    expect(latest()).toMatchObject({ cuisineMode: "any", cuisines: [] });
+  });
+
+  it("selects a cuisine by its count label", async () => {
+    const { latest } = setup(SEARCH, CATALOG);
+    await userEvent.click(screen.getByRole("checkbox", { name: "Middle Eastern 3 recipes" }));
+    expect(latest()).toMatchObject({ cuisineMode: "include", cuisines: ["middle eastern"] });
+  });
+
+  it("shows only the selected cuisines while the catalog's cuisines load", () => {
+    setup({ ...SEARCH, cuisineMode: "include", cuisines: ["thai"] }, { status: "loading" });
+    expect(screen.getAllByRole("checkbox").map((box) => box.getAttribute("aria-label"))).toEqual(["Thai"]);
+    expect(screen.getByText("Loading the cuisines of the catalog.")).toBeInTheDocument();
+  });
+
+  it("says so when the catalog has no recipe yet", () => {
+    setup(SEARCH, { status: "ready", counts: [] });
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(screen.getByText("The catalog has no cuisine yet.")).toBeInTheDocument();
+  });
+
+  it("falls back to the usual list when the counts did not load", () => {
+    setup(SEARCH, { status: "unavailable" });
+    expect(screen.getByRole("checkbox", { name: "Greek" })).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Vietnamese" })).toBeInTheDocument();
+  });
+});
+
+describe("an excluded cuisine", () => {
+  it("looks like an included one with the word Not, and is not styled as an error", () => {
+    setup({ ...SEARCH, cuisineMode: "exclude", cuisines: ["thai"] }, CATALOG);
+    // The name of the checkbox holds the words that the chip shows.
+    const chip = screen.getByRole("checkbox", { name: "Not Thai 2 recipes" }).closest("label");
+    expect(chip).toHaveTextContent("Not Thai");
+    expect(chip?.className).not.toMatch(/chili|line-through/);
+    expect(chip).toHaveClass("bg-rail");
+  });
+
+  it("has no prefix in the include mode", () => {
+    setup({ ...SEARCH, cuisineMode: "include", cuisines: ["thai"] }, CATALOG);
+    const chip = screen.getByRole("checkbox", { name: "Thai 2 recipes" }).closest("label");
+    expect(chip).not.toHaveTextContent("Not");
+    expect(chip).toHaveClass("bg-rail");
+  });
+});
+
 describe("number filters", () => {
   it.each([
     ["Max prep time", "20 min", { maxPrep: 20 }],
@@ -105,6 +180,12 @@ describe("number filters", () => {
     await userEvent.selectOptions(screen.getByLabelText("Max cook time"), "Any");
     expect(latest()).toEqual(SEARCH);
     expect(latest()).not.toHaveProperty("maxCook");
+  });
+
+  it("offers the results per page for a search only: the A to Z list has its own page size", () => {
+    setup({ ...EMPTY_SEARCH, maxCook: 30 });
+    expect(screen.queryByLabelText("Results per page")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Max cook time")).toHaveValue("30");
   });
 
   it("always has a page size, so it offers no Any choice", () => {

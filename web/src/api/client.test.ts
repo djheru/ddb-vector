@@ -42,6 +42,43 @@ describe("public operations", () => {
     expect(lastCall(fetchFn).url).toBe(`${BASE_URL}/recipes`);
   });
 
+  it("sends the list filters, with the cuisines as one comma-separated value", async () => {
+    const { client, fetchFn, getIdToken } = setup(jsonResponse(200, { items: [] }));
+
+    await client.listRecipes({
+      pageSize: 24,
+      cuisines: ["middle eastern", "thai"],
+      cuisineMode: "exclude",
+      maxPrepTimeMinutes: 20,
+      maxCookTimeMinutes: 0,
+      minServings: 4,
+    });
+
+    expect(lastCall(fetchFn).url).toBe(
+      `${BASE_URL}/recipes?pageSize=24&cuisines=middle+eastern%2Cthai&cuisineMode=exclude&maxPrepTimeMinutes=20&maxCookTimeMinutes=0&minServings=4`,
+    );
+    expect(getIdToken).not.toHaveBeenCalled();
+  });
+
+  it("leaves out a cuisine list with no entry", async () => {
+    const { client, fetchFn } = setup(jsonResponse(200, { items: [] }));
+    await client.listRecipes({ pageSize: 12, cuisines: [] });
+    expect(lastCall(fetchFn).url).toBe(`${BASE_URL}/recipes?pageSize=12`);
+  });
+
+  it("reads the cuisine counts with no token", async () => {
+    const counts = { items: [{ cuisine: "thai", count: 2 }] };
+    const { client, fetchFn, getIdToken } = setup(jsonResponse(200, counts));
+
+    await expect(client.listCuisines()).resolves.toEqual(counts);
+
+    const { url, init, headers } = lastCall(fetchFn);
+    expect(url).toBe(`${BASE_URL}/cuisines`);
+    expect(init.method).toBe("GET");
+    expect(headers).not.toHaveProperty("Authorization");
+    expect(getIdToken).not.toHaveBeenCalled();
+  });
+
   it("reads one recipe and encodes the id", async () => {
     const { client, fetchFn } = setup(jsonResponse(200, { recipeId: "a b" }));
     await expect(client.getRecipe("a b")).resolves.toEqual({ recipeId: "a b" });

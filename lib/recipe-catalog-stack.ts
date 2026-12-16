@@ -212,6 +212,12 @@ export class RecipecatalogStack extends Stack {
       ...listEnv,
       ...imageReadEnv,
     });
+    // The cuisine counts come from the list index alone. The function returns
+    // no recipe, so it needs no image setting.
+    const listCuisinesFunction = makeFunction("ListCuisinesFunction", "list-cuisines", {
+      ...recipesEnv,
+      ...listEnv,
+    });
     const listCommentsFunction = makeFunction("ListCommentsFunction", "list-comments", {
       ...communityEnv,
     });
@@ -278,6 +284,8 @@ export class RecipecatalogStack extends Stack {
     grant(listRecipesFunction, ["dynamodb:Query"], [listIndex]);
     grant(listRecipesFunction, ["dynamodb:BatchGetItem"], [recipes]);
 
+    grant(listCuisinesFunction, ["dynamodb:Query"], [listIndex]);
+
     grant(listCommentsFunction, ["dynamodb:Query"], [community]);
 
     grant(createCommentFunction, ["dynamodb:ConditionCheckItem"], [recipes]);
@@ -333,6 +341,7 @@ export class RecipecatalogStack extends Stack {
       DeleteRecipeFunctionArn: deleteRecipeFunction,
       SearchRecipesFunctionArn: searchRecipesFunction,
       ListRecipesFunctionArn: listRecipesFunction,
+      ListCuisinesFunctionArn: listCuisinesFunction,
       ListCommentsFunctionArn: listCommentsFunction,
       CreateCommentFunctionArn: createCommentFunction,
       DeleteCommentFunctionArn: deleteCommentFunction,

@@ -272,6 +272,37 @@ describe("appsync lambdalith handler", () => {
     expect(ddbMock.commandCalls(QueryCommand)[0]!.args[0].input.Limit).toBe(10);
   });
 
+  it("resolves Query.listRecipes with the list filters", async () => {
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
+
+    const data = dataOf(
+      await invoke("Query", "listRecipes", {
+        pageSize: null,
+        cursor: null,
+        cuisines: null,
+        excludeCuisines: ["thai"],
+        maxPrepTimeMinutes: null,
+        maxCookTimeMinutes: 45,
+        minServings: null,
+      }),
+    ) as { items: unknown[] };
+
+    expect(data.items).toEqual([]);
+    const query = ddbMock.commandCalls(QueryCommand)[0]!.args[0].input;
+    expect(query.FilterExpression).toBe(
+      "NOT (cuisine IN (:excluded0)) AND cookTimeMinutes <= :maxCookTimeMinutes",
+    );
+  });
+
+  it("rejects two cuisine filters on Query.listRecipes with a ValidationError", async () => {
+    const error = errorOf(
+      await invoke("Query", "listRecipes", { cuisines: ["thai"], excludeCuisines: ["greek"] }),
+    );
+
+    expect(error.type).toBe("ValidationError");
+    expect(ddbMock.commandCalls(QueryCommand)).toHaveLength(0);
+  });
+
   it("sanitizes unexpected errors to a generic InternalError envelope", async () => {
     ddbMock.on(GetItemCommand).rejects(new Error("connection pool exhausted: 10.0.0.7"));
 

@@ -18,7 +18,7 @@ test.describe("my recipes", () => {
 
     await expect(page.getByRole("heading", { level: 1, name: "My recipes" })).toBeVisible();
     await expect(page.getByText("Everything Ada Okafor has added, newest first.")).toBeVisible();
-    await expect(page.getByRole("main").getByRole("heading", { level: 3 })).toHaveText(["Smoky Jollof Rice", "Egusi Soup"]);
+    await expect(page.getByRole("main").getByRole("heading", { level: 2 })).toHaveText(["Smoky Jollof Rice", "Egusi Soup"]);
     expect(api.lastRequest("GET", "/me/recipes")).toMatchObject({
       authorization: "mock-id-token.user-ada",
       search: "?pageSize=24",

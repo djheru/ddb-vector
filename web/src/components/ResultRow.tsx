@@ -10,11 +10,16 @@ import { RatingBadge } from "./Stars";
 interface ResultRowProps {
   readonly result: SearchResult;
   readonly bestSimilarity: number;
+  /** The level of the name, so the outline of each page has no gap. */
+  readonly headingLevel?: 2 | 3;
 }
 
+const HEADING_TAG = { 2: "h2", 3: "h3" } as const;
+
 /** A ranked search result. Results are a list because their order is the answer. */
-export const ResultRow = ({ result, bestSimilarity }: ResultRowProps) => {
+export const ResultRow = ({ result, bestSimilarity, headingLevel = 3 }: ResultRowProps) => {
   const times = timeBreakdown(result);
+  const Heading = HEADING_TAG[headingLevel];
   return (
     <article className="group relative flex gap-4 py-5 sm:gap-6">
       <div className="relative size-24 shrink-0 overflow-hidden rounded-photo bg-rail sm:size-36">
@@ -27,12 +32,12 @@ export const ResultRow = ({ result, bestSimilarity }: ResultRowProps) => {
         />
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-        <h3 className="text-[1.375rem] leading-tight sm:text-[1.625rem]">
+        <Heading className="text-[1.375rem] leading-tight sm:text-[1.625rem]">
           {/* The stretched link makes the whole row one target. */}
           <Link to={`/recipes/${result.recipeId}`} className="after:absolute after:inset-0">
             {result.name}
           </Link>
-        </h3>
+        </Heading>
         <p className="text-sm text-ink-faint">
           {result.cuisine ? `${cuisineLabel(result.cuisine)}, by ` : "By "}
           {authorLabel(result.ownerName)}

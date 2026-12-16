@@ -16,7 +16,7 @@ interface EditorHeaderProps {
 
 const EditorHeader = ({ title, lead }: EditorHeaderProps) => (
   <header className="max-w-3xl pb-9 pt-2 lg:pt-0">
-    <h1 className="text-title lg:text-display">{title}</h1>
+    <h1 className="text-heading">{title}</h1>
     <p className="mt-3 text-lead text-ink-soft">{lead}</p>
   </header>
 );
@@ -68,6 +68,7 @@ export const RecipeEditPage = () => {
       isApiError(query.error) && (query.error.kind === "not_found" || query.error.kind === "validation");
     return missing ? (
       <EmptyState
+        headingLevel={1}
         title="This recipe is not in the catalog"
         body="It may have been deleted. Your other recipes are still in your list."
         action={
@@ -78,6 +79,7 @@ export const RecipeEditPage = () => {
       />
     ) : (
       <ErrorPanel
+        headingLevel={1}
         title="The recipe did not load"
         message={describeError(query.error)}
         onRetry={() => void query.refetch()}
@@ -89,6 +91,7 @@ export const RecipeEditPage = () => {
   if (!user || recipe.ownerId !== user.userId) {
     return (
       <EmptyState
+        headingLevel={1}
         title="Only its cook can edit this recipe"
         body="You are signed in with a different account from the one that added it."
         action={

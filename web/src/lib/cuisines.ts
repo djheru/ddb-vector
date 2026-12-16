@@ -42,34 +42,6 @@ export const cuisineLabel = (cuisine: string): string =>
     .map((part) => (/^[a-zA-Z]/.test(part) ? part.charAt(0).toUpperCase() + part.slice(1) : part))
     .join("");
 
-/** One stock photo per cuisine family, used when a recipe has no photo. */
-const CUISINE_PHOTO: Record<string, string> = {
-  american: "american",
-  austrian: "british",
-  brazilian: "latin",
-  british: "british",
-  caribbean: "latin",
-  chinese: "chinese",
-  ethiopian: "moroccan",
-  french: "french",
-  german: "british",
-  greek: "greek",
-  indian: "indian",
-  italian: "italian",
-  japanese: "japanese",
-  korean: "korean",
-  lebanese: "middle-eastern",
-  mexican: "mexican",
-  "middle eastern": "middle-eastern",
-  moroccan: "moroccan",
-  peruvian: "latin",
-  spanish: "spanish",
-  thai: "thai",
-  turkish: "middle-eastern",
-  vietnamese: "vietnamese",
-};
-
-const FALLBACK_PHOTO_COUNT = 3;
 const FNV_OFFSET_BASIS = 2166136261;
 const FNV_PRIME = 16777619;
 
@@ -85,15 +57,3 @@ const stableHash = (text: string): number => {
 
 /** A stable choice from `count` options for the same seed. */
 export const stableIndex = (seed: string, count: number): number => stableHash(seed) % count;
-
-export const genericPhoto = (seed: string): string =>
-  `/images/fallback-${stableIndex(seed, FALLBACK_PHOTO_COUNT) + 1}.jpg`;
-
-/**
- * The stock photo for a recipe with no photo of its own: the cuisine's photo,
- * or one of the generic photos chosen by the seed (the recipe id).
- */
-export const cuisinePhoto = (cuisine: string | undefined, seed: string): string => {
-  const key = cuisine ? CUISINE_PHOTO[cuisine.trim().toLowerCase()] : undefined;
-  return key ? `/images/cuisine-${key}.jpg` : genericPhoto(seed);
-};

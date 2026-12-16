@@ -25,22 +25,53 @@ test.describe("a house recipe, for a visitor", () => {
     expect(api.lastRequest("GET", "/recipes/spaghetti-carbonara")?.authorization).toBeNull();
   });
 
-  test("says that the photo is a cover, and that no one has rated the dish", async ({ page, api: _api }) => {
+  test("shows a cover of colour and type, not a stock photo, and says that no one has rated the dish", async ({
+    page,
+    api: _api,
+  }) => {
     await page.goto(CARBONARA);
+    const hero = page.getByRole("article").locator("header");
 
-    await expect(page.getByText("The photo is a cover for Italian recipes.", { exact: false })).toBeVisible();
+    await expect(hero.locator("[data-cover]")).toHaveText("S");
+    await expect(hero.locator("img")).toHaveCount(0);
+    // No photo is on the page, so no line has to explain one.
+    await expect(page.getByRole("main").getByText(/photo/i)).toHaveCount(0);
     await expect(page.getByText("No ratings yet. The first one sets the average.")).toBeVisible();
     await expect(page.getByRole("link", { name: "Add your photo" })).toBeHidden();
   });
 
-  test("ticks off ingredients as they are set out", async ({ page, api: _api }) => {
+  test("ticks off ingredients as they are set out, and keeps the ticks after a reload", async ({ page, api: _api }) => {
     await page.goto(CARBONARA);
     const ingredients = page.getByRole("region", { name: "Ingredients" });
 
     await ingredients.getByText("spaghetti", { exact: false }).first().click();
+    await ingredients.getByRole("checkbox").nth(2).check();
 
-    await expect(ingredients.getByRole("checkbox").first()).toBeChecked();
-    await expect(ingredients.getByText("1 of 4 set out")).toBeVisible();
+    await expect(ingredients.getByText("2 of 4 set out")).toBeVisible();
+    await expect(page).toHaveURL(`${CARBONARA}?have=0.2`);
+
+    await page.reload();
+
+    await expect(ingredients.getByRole("checkbox").nth(0)).toBeChecked();
+    await expect(ingredients.getByRole("checkbox").nth(1)).not.toBeChecked();
+    await expect(ingredients.getByRole("checkbox").nth(2)).toBeChecked();
+
+    await ingredients.getByRole("button", { name: "Clear ticks" }).click();
+    await expect(page).toHaveURL(CARBONARA);
+    await expect(ingredients.getByText("0 of 4 set out")).toBeVisible();
+  });
+
+  test("does not put a tick in the history: Back leaves the recipe", async ({ page, api: _api }) => {
+    await page.goto("/recipes");
+    await page.getByRole("link", { name: /Spaghetti Carbonara/ }).click();
+    const ingredients = page.getByRole("region", { name: "Ingredients" });
+    await ingredients.getByRole("checkbox").nth(0).check();
+    await ingredients.getByRole("checkbox").nth(1).check();
+    await expect(page).toHaveURL(`${CARBONARA}?have=0.1`);
+
+    await page.goBack();
+
+    await expect(page).toHaveURL("/recipes");
   });
 
   test("has no owner tools, and asks for a sign-in to rate or comment", async ({ page, api: _api }) => {
@@ -64,10 +95,12 @@ test.describe("a house recipe, for a visitor", () => {
     await expect(comments.nth(1)).toContainText("Ada Okafor");
   });
 
-  test("opens a search for the cuisine from its tag", async ({ page, api: _api }) => {
+  test("opens the A to Z list of the cuisine from its tag", async ({ page, api: _api }) => {
     await page.goto(CARBONARA);
     await page.getByRole("list", { name: "Cuisine and dietary tags" }).getByRole("link", { name: "Italian" }).click();
-    await expect(page).toHaveURL("/recipes?q=italian+cooking&cuisines=italian");
+
+    await expect(page).toHaveURL("/recipes?cuisines=italian");
+    await expect(page.getByRole("heading", { level: 1, name: "Italian recipes, A to Z" })).toBeVisible();
   });
 
   test("explains a recipe that does not exist", async ({ page, api: _api }) => {
@@ -91,7 +124,7 @@ test.describe("a cook's own recipe", () => {
     await expect(page.getByText("By Ada Okafor")).toBeVisible();
     await expect(page.getByRole("region", { name: "Rating" }).getByRole("img", { name: "4.7 out of 5 stars" })).toBeVisible();
     await expect(page.getByRole("region", { name: "Rating" }).getByText("3 ratings")).toBeVisible();
-    await expect(page.getByText("The photo is a cover", { exact: false })).toBeHidden();
+    await expect(page.getByRole("article").locator("header [data-cover]")).toHaveCount(0);
     await expect(page.getByRole("link", { name: "Edit recipe" })).toBeHidden();
   });
 
@@ -174,7 +207,8 @@ test.describe("changing a recipe", () => {
     await expect(page).toHaveURL(OWNED);
     // The update replaces the whole recipe. No `imageKey` means no photo.
     expect(api.lastRequest("PUT", OWNED)?.body).not.toHaveProperty("imageKey");
-    await expect(page.getByText("The photo is a cover for Nigerian recipes.", { exact: false })).toBeVisible();
+    await expect(page.getByRole("article").locator("header [data-cover]")).toHaveText("S");
+    await expect(page.getByText("This recipe has no photo yet.", { exact: false })).toBeVisible();
     await expect(page.getByRole("link", { name: "Add your photo" })).toBeVisible();
   });
 

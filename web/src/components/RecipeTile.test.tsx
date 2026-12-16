@@ -39,22 +39,27 @@ describe("RecipeTile", () => {
     expect(photoOf(container)).toHaveAttribute("src", "https://cdn.example.test/carbonara.jpg");
   });
 
-  it("uses the cuisine cover when the recipe has no photo", () => {
+  it("shows a type cover, with no photograph, when the recipe has no photo", () => {
     const { container } = renderWithApp(<RecipeTile recipe={recipeFixture()} />);
-    expect(photoOf(container)).toHaveAttribute("src", "/images/cuisine-italian.jpg");
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.querySelector("[data-cover]")).toHaveTextContent("S");
   });
 
-  it("falls back to the cuisine cover when the recipe's photo does not load", () => {
+  it("falls back to the type cover when the recipe's photo does not load", () => {
     const { container } = renderWithApp(
       <RecipeTile recipe={recipeFixture({ imageUrl: "https://cdn.example.test/gone.jpg" })} />,
     );
     fireEvent.error(photoOf(container));
-    expect(photoOf(container)).toHaveAttribute("src", "/images/cuisine-italian.jpg");
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.querySelector("[data-cover]")).not.toBeNull();
   });
 
-  it("uses a generic cover for a cuisine with no photo of its own", () => {
-    const { container } = renderWithApp(<RecipeTile recipe={recipeFixture({ cuisine: "nigerian" })} />);
-    expect(photoOf(container).getAttribute("src")).toMatch(/^\/images\/fallback-[1-3]\.jpg$/);
+  it("uses the heading level that its page asks for", () => {
+    const { unmount } = renderWithApp(<RecipeTile recipe={recipeFixture()} />);
+    expect(screen.getByRole("heading", { level: 3, name: "Spaghetti Carbonara" })).toBeInTheDocument();
+    unmount();
+    renderWithApp(<RecipeTile recipe={recipeFixture()} headingLevel={2} />);
+    expect(screen.getByRole("heading", { level: 2, name: "Spaghetti Carbonara" })).toBeInTheDocument();
   });
 
   it("renders a search result, which has no ingredients or steps", () => {
@@ -65,10 +70,11 @@ describe("RecipeTile", () => {
   });
 
   it("loads the first row at once and the other rows when they come near", () => {
-    const { container, unmount } = renderWithApp(<RecipeTile recipe={recipeFixture()} eager />);
+    const withPhoto = recipeFixture({ imageUrl: "https://cdn.example.test/carbonara.jpg" });
+    const { container, unmount } = renderWithApp(<RecipeTile recipe={withPhoto} eager />);
     expect(photoOf(container)).toHaveAttribute("loading", "eager");
     unmount();
-    const second = renderWithApp(<RecipeTile recipe={recipeFixture()} />);
+    const second = renderWithApp(<RecipeTile recipe={withPhoto} />);
     expect(photoOf(second.container)).toHaveAttribute("loading", "lazy");
   });
 });

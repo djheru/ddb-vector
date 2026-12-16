@@ -1,6 +1,7 @@
 import type { Page, Route } from "@playwright/test";
 import type {
   Comment,
+  CuisineCount,
   Recipe,
   RecipeInput,
   SearchInput,
@@ -132,7 +133,43 @@ const haystackOf = (recipe: Recipe): string =>
     .join(" ")
     .toLowerCase();
 
-const passesFilters = (recipe: Recipe, input: SearchInput): boolean => {
+type RecipeFilters = Pick<
+  SearchInput,
+  "cuisine" | "cuisines" | "excludeCuisines" | "maxPrepTimeMinutes" | "maxCookTimeMinutes" | "minServings"
+>;
+
+const LIST_SEPARATOR = ",";
+
+const numberParam = (url: URL, name: string): number | undefined => {
+  const value = url.searchParams.get(name);
+  return value === null ? undefined : Number(value);
+};
+
+/** The filters of `GET /recipes`: the same rules as the search, read from the query string. */
+const listFiltersOf = (url: URL): RecipeFilters => {
+  const cuisines = url.searchParams.get("cuisines")?.split(LIST_SEPARATOR);
+  const exclude = url.searchParams.get("cuisineMode") === "exclude";
+  const maxPrepTimeMinutes = numberParam(url, "maxPrepTimeMinutes");
+  const maxCookTimeMinutes = numberParam(url, "maxCookTimeMinutes");
+  const minServings = numberParam(url, "minServings");
+  return {
+    ...(cuisines && (exclude ? { excludeCuisines: cuisines } : { cuisines })),
+    ...(maxPrepTimeMinutes !== undefined && { maxPrepTimeMinutes }),
+    ...(maxCookTimeMinutes !== undefined && { maxCookTimeMinutes }),
+    ...(minServings !== undefined && { minServings }),
+  };
+};
+
+/** The cuisines of the catalog with their numbers of recipes, in name order, like `GET /cuisines`. */
+const cuisineCounts = (recipes: readonly Recipe[]): CuisineCount[] => {
+  const counts = new Map<string, number>();
+  for (const { cuisine } of recipes) counts.set(cuisine, (counts.get(cuisine) ?? 0) + 1);
+  return [...counts]
+    .map(([cuisine, count]) => ({ cuisine, count }))
+    .sort((left, right) => left.cuisine.localeCompare(right.cuisine));
+};
+
+const passesFilters = (recipe: Recipe, input: RecipeFilters): boolean => {
   if (input.cuisine !== undefined && recipe.cuisine !== input.cuisine) return false;
   if (input.cuisines !== undefined && !input.cuisines.includes(recipe.cuisine)) return false;
   if (input.excludeCuisines?.includes(recipe.cuisine)) return false;
@@ -264,7 +301,13 @@ export const installMockApi = async (page: Page, options: MockApiOptions = {}): 
       json(route, HTTP.notFound, { error: `${what} not found` });
 
     if (path === "/recipes" && method === "GET") {
-      await json(route, HTTP.ok, pageOf(sortedRecipes(), url));
+      const filters = listFiltersOf(url);
+      await json(route, HTTP.ok, pageOf(sortedRecipes().filter((recipe) => passesFilters(recipe, filters)), url));
+      return;
+    }
+
+    if (path === "/cuisines" && method === "GET") {
+      await json(route, HTTP.ok, { items: cuisineCounts(state.recipes) });
       return;
     }
 

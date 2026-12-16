@@ -1,7 +1,9 @@
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, ChevronDown } from "lucide-react";
 import { useState } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
+import { useCuisineCounts } from "../api/queries";
+import { EXAMPLE_CRAVINGS } from "../lib/cravings";
 import { cuisineLabel, KNOWN_CUISINES } from "../lib/cuisines";
 import { formatMinutes } from "../lib/format";
 import { QUERY_MAX_LENGTH, searchHref } from "../lib/searchParams";
@@ -9,17 +11,33 @@ import { QUERY_MAX_LENGTH, searchHref } from "../lib/searchParams";
 const COOK_TIME_CHOICES = [15, 30, 45, 60, 90] as const;
 const ANY = "";
 
-/** Each one runs a real search. They show what plain words can find. */
-export const EXAMPLE_CRAVINGS = [
-  "something spicy with chicken",
-  "a soup for a rainy day",
-  "bright, crisp, and fresh",
-  "comfort food with melted cheese",
-  "noodles in a rich broth",
-] as const;
-
 const INLINE_SELECT =
-  "field-sizing-content max-w-full cursor-pointer appearance-none rounded-none border-0 border-b-2 border-rail-text/40 bg-transparent py-0.5 pr-1 font-display text-rail-text hover:border-lamp [&>option]:font-sans [&>option]:text-ink";
+  "field-sizing-content max-w-full cursor-pointer appearance-none rounded-none border-0 border-b-2 border-rail-text/40 bg-transparent py-0.5 pr-7 font-display text-rail-text hover:border-lamp pointer-coarse:min-h-11 [&>option]:font-sans [&>option]:text-ink";
+
+interface InlineSelectProps {
+  readonly id: string;
+  readonly value: string;
+  readonly onChange: (value: string) => void;
+  readonly children: ReactNode;
+}
+
+/** A select set in the sentence. The chevron says that it opens: an underline alone reads as a link. */
+const InlineSelect = ({ id, value, onChange, children }: InlineSelectProps) => (
+  <span className="relative inline-flex max-w-full items-center">
+    <select
+      id={id}
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+      className={INLINE_SELECT}
+    >
+      {children}
+    </select>
+    <ChevronDown
+      className="pointer-events-none absolute right-0.5 size-5 text-rail-text/85"
+      aria-hidden="true"
+    />
+  </span>
+);
 
 /**
  * The home page hero. The headline is the form: the sentence "Tonight I'm
@@ -32,6 +50,12 @@ export const CravingSearch = () => {
   const [cuisine, setCuisine] = useState(ANY);
   const [maxCook, setMaxCook] = useState(ANY);
   const [needsWords, setNeedsWords] = useState(false);
+  // The kitchens of the catalog. The usual list stands in until they load, and when they do not.
+  const counts = useCuisineCounts();
+  const offered: readonly string[] = counts.isSuccess
+    ? counts.data.map((entry) => entry.cuisine)
+    : KNOWN_CUISINES;
+  const kitchens = cuisine === ANY || offered.includes(cuisine) ? offered : [...offered, cuisine].sort();
 
   const onSubmit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
@@ -104,35 +128,25 @@ export const CravingSearch = () => {
             <label htmlFor="craving-cuisine" className="font-display">
               from
             </label>
-            <select
-              id="craving-cuisine"
-              value={cuisine}
-              onChange={(event) => setCuisine(event.target.value)}
-              className={INLINE_SELECT}
-            >
+            <InlineSelect id="craving-cuisine" value={cuisine} onChange={setCuisine}>
               <option value={ANY}>any kitchen</option>
-              {KNOWN_CUISINES.map((known) => (
+              {kitchens.map((known) => (
                 <option key={known} value={known}>
                   the {cuisineLabel(known)} kitchen
                 </option>
               ))}
-            </select>
+            </InlineSelect>
             <label htmlFor="craving-time" className="font-display">
               cooked in
             </label>
-            <select
-              id="craving-time"
-              value={maxCook}
-              onChange={(event) => setMaxCook(event.target.value)}
-              className={INLINE_SELECT}
-            >
+            <InlineSelect id="craving-time" value={maxCook} onChange={setMaxCook}>
               <option value={ANY}>any amount of time</option>
               {COOK_TIME_CHOICES.map((minutes) => (
                 <option key={minutes} value={minutes}>
                   {formatMinutes(minutes)} or less
                 </option>
               ))}
-            </select>
+            </InlineSelect>
           </p>
 
           {needsWords ? (
@@ -156,7 +170,7 @@ export const CravingSearch = () => {
               <li key={example}>
                 <Link
                   to={searchHref({ q: example })}
-                  className="glass block rounded-full px-4 py-2 text-[0.95rem] text-rail-text transition-colors duration-150 hover:border-lamp hover:text-lamp"
+                  className="glass flex min-h-10 items-center rounded-full px-4 text-[0.95rem] text-rail-text transition-colors duration-150 hover:border-lamp hover:text-lamp pointer-coarse:min-h-11"
                 >
                   {example}
                 </Link>

@@ -39,7 +39,7 @@ export const Shelf = ({ shelf }: { readonly shelf: ShelfDefinition }) => {
         </div>
         <Link
           to={href}
-          className="font-semibold text-leaf underline decoration-leaf/40 underline-offset-4 hover:decoration-leaf"
+          className="inline-flex items-center font-semibold text-leaf underline decoration-leaf/40 underline-offset-4 hover:decoration-leaf pointer-coarse:min-h-11"
         >
           Open this search
         </Link>

@@ -9,7 +9,7 @@ export const NotFoundPage = () => {
       <p className="font-display text-display leading-none text-lamp-deep" aria-hidden="true">
         404
       </p>
-      <h1 className="text-title">This page is not on the menu</h1>
+      <h1 className="text-heading">This page is not on the menu</h1>
       <p className="max-w-[52ch] text-lead text-ink-soft">
         The address may be mistyped, or the page was removed. The catalog is still here.
       </p>
@@ -29,11 +29,11 @@ export const CreditsPage = () => {
   usePageTitle("Photo credits");
   return (
     <div className="max-w-5xl pt-2 lg:pt-0">
-      <h1 className="text-title lg:text-display">Photo credits</h1>
+      <h1 className="text-heading">Photo credits</h1>
       <p className="mt-4 max-w-[64ch] text-lead text-ink-soft">
-        The covers that stand in for recipes with no photo, and the photos on the home and sign-in
-        pages, come from Pexels and Unsplash. Both licences allow free use. We name each
-        photographer here because the work is theirs.
+        The photos on the home and sign-in pages come from Pexels. Its licence allows free use. We
+        name each photographer here because the work is theirs. The photo of a recipe belongs to
+        the cook who added it.
       </p>
       <ul className="mt-10 grid gap-x-8 gap-y-6 sm:grid-cols-2">
         {PHOTO_CREDITS.map((credit) => (
