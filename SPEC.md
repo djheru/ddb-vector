@@ -568,7 +568,9 @@ The service gets a public web application. Anyone browses and searches. A signed
   - `USER#<userId>` / `RECIPE#<recipeId>`: a recipe that the user owns (`GET /me/recipes`).
 - Transactions: create recipe (recipe + owner pointer), create comment (recipe-exists check + comment), rate (rating + `ADD` on the recipe totals, with a condition on the previous rating).
 - Update is one conditional `UpdateItem`; delete is one conditional `DeleteItem`. Both use `attribute_exists(recipeId) AND ownerId = :callerId` and `ReturnValuesOnConditionCheckFailure: ALL_OLD`. A failed condition with an old item is 403; with no old item it is 404. Verified on the Dev table on 2026-12-16, together with `TransactWriteItems` on a table that has a vector index.
-- A read that follows a person's own write is a consistent read.
+- A read that follows a person's own write is a consistent read. This includes the `BatchGetItem` of `GET /me/recipes` and the cleanup query after a recipe delete. The public list keeps the eventually consistent batch read.
+- A rating transaction holds the recipe item for a moment. DynamoDB refuses every other write to that item in that time (`TransactionConflict` for a transaction, `TransactionConflictException` for a plain write), and the SDK does not retry it. Each write to a recipe item retries up to 4 times, 20 to 80 ms apart. Nothing is written on a conflict, so the retry is safe; a comment retry sends the same comment id.
+- The display name comes from the `name` claim. A blank claim gives the generic name, never a part of the email address.
 
 ### 21.3 Images
 
@@ -588,6 +590,14 @@ The service gets a public web application. Anyone browses and searches. A signed
 - `ValidateDev` runs `scripts/with-test-users.ts`, which creates two confirmed users in the Dev pool, runs the smoke script and Schemathesis with their ID tokens, and deletes the users and their recipes at the end.
 - The smoke script checks: 401 with the CORS header on all nine protected routes with no token; the preflight answer; owner-only update and delete (403 for another user, and for any user on a recipe with no owner); comments; ratings and their totals; an upload to S3 and the image through CloudFront; the custom domain.
 - Schemathesis still excludes `ignored_auth`: four operations are public by design.
+- Before the smoke script, `ValidateDev` waits until 8 consecutive requests to the newest protected route answer 401 (at most 90 tries, 2 seconds apart). One correct answer proves one API Gateway node only.
+
+### 21.5.1 Web application in the pipeline
+
+- Synth runs `npm --prefix web ci`, `npm --prefix web test`, and `npm --prefix web run build` before `cdk synth`. The build generates the API types from `openapi/openapi.yaml`, checks the types, and builds the bundle.
+- `WebE2E` runs the Playwright specs (`npm --prefix web run test:e2e`) beside `ValidateDev`. Its build image is `mcr.microsoft.com/playwright:v<version>-noble`; the version comes from `web/package-lock.json`. The specs mock the API in the browser and use the mock account store, so they need no deployed stage.
+- `DeployWebDev` runs after `ValidateDev` and `WebE2E`. `DeployWebProd` runs after the Prod stacks. Each one builds `web/` with the outputs of its stage (`VITE_API_URL`, `VITE_USER_POOL_ID`, `VITE_USER_POOL_CLIENT_ID`), makes a zip archive with the files at the top level, and runs `scripts/deploy-web.ts` (`ListJobs`, stop unstarted jobs, `CreateDeployment`, upload, `StartDeployment`, poll `GetJob`).
+- IAM of a deploy step: `amplify:ListJobs`, `amplify:CreateDeployment`, `amplify:StartDeployment` on `apps/*/branches/main` with the tag condition of its stage; `amplify:GetJob` and `amplify:StopJob` on `apps/*/branches/main/jobs/*` (a job has no tags).
 
 ### 21.6 Limits that this change accepts
 
@@ -596,3 +606,5 @@ The service gets a public web application. Anyone browses and searches. A signed
 - The search route is public and calls Bedrock; the route throttle is the cost limit. AWS WAF is the next step for a real launch.
 - Cognito sends email from its default sender, which has a low daily limit.
 - The display name on a recipe or comment is a copy from the time of the write. A later name change does not update it.
+- `amplify:GetJob` and `amplify:StopJob` of the web deploy steps cover the jobs of every Amplify branch named `main` in the account, because a job supports no tag condition.
+- A write that meets transaction conflicts on all 4 attempts returns 500.

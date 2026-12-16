@@ -48,10 +48,14 @@ resource blocks the deployment until the index is `ACTIVE`.
 Every push to `main` runs:
 
 ```text
-Synth (npm ci, npm test, cdk synth)  ->  Dev deploy  ->  ValidateDev  ->  manual approval  ->  Prod
+Synth  ->  Dev deploy  ->  ValidateDev + WebE2E  ->  DeployWebDev  ->  manual approval  ->  Prod deploy  ->  DeployWebProd
 ```
 
 - Unit tests and CDK assertions gate synthesis; a failing test deploys nothing.
+- The web application has the same gate: Synth runs its unit tests and its
+  production build. The build generates the API types from
+  `openapi/openapi.yaml` and checks the types, so a contract change that breaks
+  the web client stops the pipeline before anything deploys.
 - The readiness resource in the `VectorIndex` construct keeps the Dev
   deployment "in progress" until the index is queryable, so `ValidateDev` (smoke test + Schemathesis
   contract fuzzing) starts with zero waits or polling for the index.
@@ -60,6 +64,18 @@ Synth (npm ci, npm test, cdk synth)  ->  Dev deploy  ->  ValidateDev  ->  manual
   their ID tokens to the smoke script and to Schemathesis, and deletes the
   users and every recipe that they created, also when a check fails. The
   step's IAM policy works only on the user pool that carries the `Dev` tag.
+- `ValidateDev` first waits for the new API Gateway deployment: it needs 8
+  consecutive `401` answers from the newest protected route. One answer proves
+  one API Gateway node only; other nodes can serve the old deployment for some
+  seconds more. The wait is bounded (3 minutes).
+- `WebE2E` runs the Playwright specs of the web application beside
+  `ValidateDev`. It uses the official Playwright container image; the image
+  tag comes from the Playwright version in `web/package-lock.json`. The specs
+  mock the API in the browser, so they need no deployed stage.
+- `DeployWebDev` and `DeployWebProd` build `web/` with the outputs of their
+  stage and upload the build to the Amplify Hosting branch of that stage (see
+  [Web hosting](#web-hosting)). The Dev site changes only after `ValidateDev`
+  and `WebE2E` passed.
 - The pipeline is self-mutating: changes to `lib/pipeline-stack.ts` take effect
   on the next push, before any stage deploys.
 
@@ -168,6 +184,19 @@ request from a mock integration with no authorizer. The OPTIONS methods are
 added to the API definition at synth (`lib/openapi.ts`); `openapi.yaml` stays
 a contract of real operations only.
 
+## Web application
+
+`web/` holds the browser application ("Mise"): Vite, React, TypeScript, and
+Tailwind CSS. It uses the REST API and signs people in with the Cognito user
+pool of the stage. [web/README.md](web/README.md) has its commands, routes,
+configuration, and tests. To run it against Dev:
+
+```bash
+cp web/.env.example web/.env.local   # then set the values of the stage
+npm --prefix web ci
+npm --prefix web run dev
+```
+
 ## Web hosting
 
 `lib/web-hosting-stack.ts` declares an Amplify Hosting app, one branch, and
@@ -178,6 +207,26 @@ outputs of the stage (API address, user pool, client id) and uploads the
 build, so a site always matches the API of its own stage. The app sends a
 Content-Security-Policy that limits browser connections to that API, Cognito,
 and the upload bucket.
+
+The upload is `scripts/deploy-web.ts`: it creates an Amplify deployment, sends
+a zip archive of `web/dist` to the upload address, starts the job, and waits
+for the result. The pipeline role can deploy only to the branch that carries
+the tag of its own stage.
+
+To deploy a build by hand (a sandbox stage has no pipeline):
+
+```bash
+export VITE_API_URL=...             # stack output ApiBaseUrl
+export VITE_USER_POOL_ID=...        # stack output UserPoolId
+export VITE_USER_POOL_CLIENT_ID=... # stack output UserPoolClientId
+npm --prefix web ci && npm --prefix web run build
+python3 -c "import shutil; shutil.make_archive('web/dist', 'zip', 'web/dist')"
+AMPLIFY_APP_ID=... npx tsx scripts/deploy-web.ts web/dist.zip   # stack output WebAppId
+```
+
+Amplify refuses a new deployment while a job of the branch is not finished. A
+job that was created and never started stays `PENDING`, so the script stops
+such jobs before it creates a new one.
 
 ## GraphQL API (AppSync)
 
@@ -374,7 +423,7 @@ that a result returns; this makes the response smaller, but it does not lower
 | Path                                     | Purpose                                                        |
 | ---------------------------------------- | -------------------------------------------------------------- |
 | `bin/app.ts`                             | CDK entry: pipeline stack + optional sandbox stage             |
-| `lib/pipeline-stack.ts`                  | CDK Pipelines definition (Synth, Dev, ValidateDev, Prod)       |
+| `lib/pipeline-stack.ts`                  | CDK Pipelines definition (Synth, Dev, ValidateDev, web deploy) |
 | `lib/app-stage.ts`                       | One stage: the API stack and the web hosting stack             |
 | `lib/stage-config.ts`                    | Site domains, hosted zone ids, the environment tag             |
 | `lib/recipe-catalog-stack.ts`            | Tables, functions, IAM, REST API, GraphQL API, vector index    |
@@ -390,7 +439,7 @@ that a result returns; this makes the response smaller, but it does not lower
 | `graphql/`                               | GraphQL schema and the shared resolver                         |
 | `web/`                                   | The web application (Vite, React, Tailwind CSS)                |
 | `bruno/`                                 | Manual test collection                                         |
-| `scripts/`                               | `seed.ts`, `smoke.ts`, and the test-user wrapper               |
+| `scripts/`                               | `seed.ts`, `smoke.ts`, the test-user wrapper, `deploy-web.ts`  |
 | `test/`                                  | vitest unit tests + CDK assertion tests                        |
 
 ## Scripts
@@ -403,3 +452,7 @@ that a result returns; this makes the response smaller, but it does not lower
 | `npm run deploy:pipeline`                    | One-time workstation deploy of the pipeline          |
 | `npm run deploy:sandbox` / `destroy:sandbox` | Personal sandbox up/down                             |
 | `npm run seed` / `npm run smoke`             | Seed data / end-to-end checks against a deployed API |
+| `npm --prefix web run dev`                   | The web application on a local server                |
+| `npm --prefix web test`                      | Unit tests of the web application                    |
+| `npm --prefix web run test:e2e`              | Playwright specs of the web application              |
+| `npm --prefix web run build`                 | API types, type check, and production build          |

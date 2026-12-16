@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import type { StackProps } from "aws-cdk-lib";
 import { Stack } from "aws-cdk-lib";
 import {
@@ -15,20 +17,48 @@ import {
 } from "aws-cdk-lib/pipelines";
 import type { Construct } from "constructs";
 import { AppStage } from "./app-stage";
-import { ENVIRONMENT_TAG, SITE_DOMAINS } from "./stage-config";
+import { ENVIRONMENT_TAG, SITE_DOMAINS, WEB_BRANCH_NAME } from "./stage-config";
 
 // Schemathesis v3 CLI flags are used in ValidateDev. Schemathesis changed CLI
 // flags between major versions; if this pin ever crosses a major version,
 // re-check the flags against that version's documentation.
 const SCHEMATHESIS_VERSION = "3.39.16";
 const SCHEMATHESIS_MAX_EXAMPLES = 15;
-// The route poll in ValidateDev: 30 tries, 3 seconds apart (about 90 seconds).
-const ROUTE_POLL_ATTEMPTS = 30;
-const ROUTE_POLL_INTERVAL_SECONDS = 3;
+// The route poll in ValidateDev: at most 90 tries, 2 seconds apart (3 minutes).
+// It ends after 8 consecutive answers from the new deployment (16 seconds).
+const ROUTE_POLL_ATTEMPTS = 90;
+const ROUTE_POLL_INTERVAL_SECONDS = 2;
+const ROUTE_POLL_REQUIRED_SUCCESSES = 8;
+
+// The web build output and its archive. The files of the site must be at the
+// top level of the archive, so the archive is made from inside web/dist.
+const WEB_BUILD_DIRECTORY = "web/dist";
+const WEB_ARCHIVE = `${WEB_BUILD_DIRECTORY}.zip`;
+
+const WEB_LOCK_FILE = fileURLToPath(new URL("../web/package-lock.json", import.meta.url));
+const PLAYWRIGHT_PACKAGE = "node_modules/@playwright/test";
 
 /**
- * Self-mutating CodePipeline: push to main -> Synth (npm ci, npm test, cdk
- * synth) -> Dev deploy -> ValidateDev -> manual approval -> Prod.
+ * The Playwright container image has the browsers of exactly one Playwright
+ * version, and the specs fail with any other version. The lock file names the
+ * installed version, so the image tag follows a dependency update by itself.
+ * `noble` is the Ubuntu 24.04 variant.
+ */
+const playwrightImage = (): string => {
+  const lock = JSON.parse(readFileSync(WEB_LOCK_FILE, "utf8")) as {
+    packages?: Record<string, { version?: string }>;
+  };
+  const version = lock.packages?.[PLAYWRIGHT_PACKAGE]?.version;
+  if (!version) {
+    throw new Error(`web/package-lock.json has no version for ${PLAYWRIGHT_PACKAGE}`);
+  }
+  return `mcr.microsoft.com/playwright:v${version}-noble`;
+};
+
+/**
+ * Self-mutating CodePipeline: push to main -> Synth (backend tests, web tests
+ * and build, cdk synth) -> Dev deploy -> ValidateDev and WebE2E -> DeployWebDev
+ * -> manual approval -> Prod deploy -> DeployWebProd.
  */
 export class PipelineStack extends Stack {
   constructor(scope: Construct, id: string, props: StackProps = {}) {
@@ -51,10 +81,19 @@ export class PipelineStack extends Stack {
     });
 
     // Unit tests and CDK assertions gate synthesis: a failing test means
-    // nothing deploys.
+    // nothing deploys. The web application has the same gate. Its build
+    // generates the API types from openapi.yaml and checks the types, so a
+    // contract change that breaks the web client stops here.
     const synth = new ShellStep("Synth", {
       input: source,
-      commands: ["npm ci", "npm test", "npx cdk synth"],
+      commands: [
+        "npm ci",
+        "npm test",
+        "npm --prefix web ci",
+        "npm --prefix web test",
+        "npm --prefix web run build",
+        "npx cdk synth",
+      ],
     });
 
     const pipeline = new CodePipeline(this, "Pipeline", {
@@ -119,7 +158,11 @@ export class PipelineStack extends Stack {
         // Token. One bounded poll covers it: the NEWEST protected route
         // answers 401 to a request with no token when the route and its
         // authorizer are live. Keep this canary on the route added last.
-        `for i in $(seq 1 ${ROUTE_POLL_ATTEMPTS}); do [ "$(curl -s -o /dev/null -w '%{http_code}' "\${API_URL}me/recipes")" = "401" ] && break; echo "waiting for route propagation ($i)"; sleep ${ROUTE_POLL_INTERVAL_SECONDS}; done`,
+        // One 401 proves one node only: on 2026-12-16 the smoke script met
+        // nodes with the old deployment 40 seconds after the first 401. The
+        // poll therefore needs consecutive answers, and any other answer
+        // starts the count again.
+        `ok=0; for i in $(seq 1 ${ROUTE_POLL_ATTEMPTS}); do if [ "$(curl -s -o /dev/null -w '%{http_code}' "\${API_URL}me/recipes")" = "401" ]; then ok=$((ok + 1)); else ok=0; echo "waiting for route propagation ($i)"; fi; [ "$ok" -ge ${ROUTE_POLL_REQUIRED_SUCCESSES} ] && break; sleep ${ROUTE_POLL_INTERVAL_SECONDS}; done`,
         `python3 -m pip install --user "schemathesis==${SCHEMATHESIS_VERSION}" || python3 -m pip install --user --break-system-packages "schemathesis==${SCHEMATHESIS_VERSION}"`,
         'export PATH="$HOME/.local/bin:$PATH"',
         // The REST API accepts a write only from a signed-in user. The wrapper
@@ -156,7 +199,69 @@ export class PipelineStack extends Stack {
       ],
     });
 
-    pipeline.addStage(dev, { post: [validateDev] });
+    // The Amplify app of a stage has no repository connection. This step
+    // builds web/ with the outputs of the stage (Vite puts the VITE_ values
+    // into the bundle at build time) and uploads the build to the branch of
+    // that stage. The site and the API of a stage always come from one commit.
+    const deployWeb = (id: string, stage: AppStage): CodeBuildStep => {
+      const branches = `arn:${this.partition}:amplify:${this.region}:${this.account}:apps/*/branches/${WEB_BRANCH_NAME}`;
+      return new CodeBuildStep(id, {
+        input: source,
+        envFromCfnOutputs: {
+          VITE_API_URL: stage.apiBaseUrl,
+          VITE_USER_POOL_ID: stage.userPoolId,
+          VITE_USER_POOL_CLIENT_ID: stage.userPoolClientId,
+          AMPLIFY_APP_ID: stage.webAppId,
+        },
+        commands: [
+          // The root packages give tsx and the Amplify client to the script.
+          "npm ci",
+          "npm --prefix web ci",
+          "npm --prefix web run build",
+          `python3 -c "import shutil; shutil.make_archive('${WEB_BUILD_DIRECTORY}', 'zip', '${WEB_BUILD_DIRECTORY}')"`,
+          `npx tsx scripts/deploy-web.ts ${WEB_ARCHIVE}`,
+        ],
+        rolePolicyStatements: [
+          // The app id is not known when this stack deploys. The tag condition
+          // limits the statement to the branch of this stage.
+          new PolicyStatement({
+            actions: ["amplify:ListJobs", "amplify:CreateDeployment", "amplify:StartDeployment"],
+            resources: [branches],
+            conditions: {
+              StringEquals: { [`aws:ResourceTag/${ENVIRONMENT_TAG}`]: stage.stageName },
+            },
+          }),
+          // A job has no tags (service authorization reference), so no tag
+          // condition can limit this statement. It is limited to jobs of a
+          // branch with the name of the web branch.
+          new PolicyStatement({
+            actions: ["amplify:GetJob", "amplify:StopJob"],
+            resources: [`${branches}/jobs/*`],
+          }),
+        ],
+      });
+    };
+
+    // The Playwright specs run the web application in a real browser. They
+    // mock the API in the browser, so they need no deployed stage and run
+    // beside ValidateDev. The AL2023 build image has no supported browser
+    // setup; the Playwright image has the browsers and their system packages.
+    // That image has no runtime selection: CodeBuild logs "Skipping install of
+    // runtimes" for the nodejs entry of the shared build spec and goes on.
+    const webE2e = new CodeBuildStep("WebE2E", {
+      input: source,
+      buildEnvironment: { buildImage: LinuxBuildImage.fromDockerRegistry(playwrightImage()) },
+      env: { CI: "true" },
+      commands: ["npm --prefix web ci", "npm --prefix web run test:e2e"],
+    });
+
+    // The Dev site changes only after the Dev API passed its validation and
+    // the web application passed its browser specs.
+    const deployWebDev = deployWeb("DeployWebDev", dev);
+    deployWebDev.addStepDependency(validateDev);
+    deployWebDev.addStepDependency(webE2e);
+    pipeline.addStage(dev, { post: [validateDev, webE2e, deployWebDev] });
+
     const prod = new AppStage(this, "Prod", {
       stage: "prod",
       env,
@@ -164,6 +269,7 @@ export class PipelineStack extends Stack {
     });
     pipeline.addStage(prod, {
       pre: [new ManualApprovalStep("PromoteToProd")],
+      post: [deployWeb("DeployWebProd", prod)],
     });
 
     // On-demand CodeBuild still defaults to an Amazon Linux 2 host (kernel

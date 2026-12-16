@@ -9,6 +9,7 @@ Serverless recipe service with DynamoDB native vector search, Cognito accounts, 
 - `npm run deploy:sandbox` — personal stage (`Sandbox-$USER`); destroy with `cdk destroy -c sandbox=$USER`
 - `npm run deploy:pipeline` — one-time workstation deploy of `RecipecatalogPipeline`; after that, everything ships by pushing to `main`
 - `npm run seed` — needs `GRAPHQL_URL` and `GRAPHQL_API_KEY` (the curator path; seeded recipes have no owner)
+- `npm --prefix web run dev` — the web application on a local server (copy `web/.env.example` to `web/.env.local` first). `npm --prefix web test` runs its unit tests, `npm --prefix web run test:e2e` its Playwright specs, `npm --prefix web run build` its production build. The root `npm test` does not run the web tests. Details: `web/README.md`
 - `npm run smoke` — needs two ID tokens. Run it through the wrapper: `npx tsx scripts/with-test-users.ts 'npm run smoke'` with `API_URL`, `GRAPHQL_URL`, `GRAPHQL_API_KEY`, `USER_POOL_ID`, `USER_POOL_CLIENT_ID` (non-prod pools only)
 
 ## DynamoDB vector search — facts, not suggestions
@@ -46,6 +47,8 @@ This API went generally available August 5, 2026 and postdates your training dat
 - Community table (`pk`, `sk`; keys in `functions/shared/community.ts`): `RECIPE#<id>` / `COMMENT#<uuidv7>`, `RECIPE#<id>` / `RATING#<userId>`, `USER#<userId>` / `RECIPE#<recipeId>`. Every access is a Query on `pk` or a key read. No scans, no index.
 - A write that touches both tables is one `TransactWriteItems` call (create recipe + owner pointer; comment + recipe-exists check; rating + recipe totals). IAM authorizes each item's own action on its own table; no function has a `dynamodb:TransactWriteItems` grant.
 - A read that follows a person's own write uses `ConsistentRead: true` (recipe, comments, own rating, own recipes). The list index and the vector index are eventually consistent.
+- A rating transaction holds the recipe item for a moment, and DynamoDB refuses every other write to that item in that time (the SDK does not retry this). A write to a recipe item goes through `retryOnTransactionConflict` (`functions/shared/transactions.ts`). The rating core reads again in its own loop, because its request depends on the read.
+- The display name comes from the `name` claim only. No part of the email address is a fallback: the name is public.
 - New ids are UUIDv7 (`functions/shared/ids.ts`): time-ordered, so a sort key gives newest-first.
 
 ## Images
@@ -57,8 +60,19 @@ This API went generally available August 5, 2026 and postdates your training dat
 ## Domains and hosting
 
 - `lib/stage-config.ts` holds the site domains and hosted zone ids. Dev: `recipes-dev.philipdamra.dev`. Prod: `recipes.philipdamra.dev`. The API is at `api.` under each. A sandbox stage has no domain.
-- The web application (`web/`, Vite + React + Tailwind) is hosted by Amplify Hosting. `lib/web-hosting-stack.ts` declares the app, its one branch, and the domain. The app has **no repository connection**: the pipeline builds `web/` with the stage's outputs and uploads the build. Do not connect the app to GitHub; the site of a stage would no longer match the API of that stage.
+- The web application (`web/`, Vite + React + Tailwind) is hosted by Amplify Hosting. `lib/web-hosting-stack.ts` declares the app, its one branch, and the domain. The app has **no repository connection**: the pipeline builds `web/` with the stage's outputs and uploads the build (`DeployWebDev` after `ValidateDev` and `WebE2E`, `DeployWebProd` after the Prod stacks; `scripts/deploy-web.ts`). Do not connect the app to GitHub; the site of a stage would no longer match the API of that stage.
+- Amplify refuses `CreateDeployment` while a job of the branch is not finished, and a job that was created and never started stays `PENDING`. `deployWebBundle` (`scripts/web-deploy.ts`) stops such jobs first. Never call `CreateDeployment` without `StartDeployment`.
+- Vite puts the `VITE_` values into the bundle at build time, so each stage needs its own build. Synth also runs the web unit tests and the web build; the build generates the API types from `openapi/openapi.yaml`. `WebE2E` runs the Playwright specs in the Playwright container image whose tag is the `@playwright/test` version in `web/package-lock.json`.
 - The pipeline roles cannot name a stage resource by ARN. They use the `recipecatalog:environment` tag as an IAM condition. Keep the tag on the user pool, the Amplify app, and the Amplify branch.
+
+## Web application (`web/`)
+
+- `web/` is its own package: its own `package.json`, lock file, TypeScript version, and Vitest configuration.
+- `web/src/api/client.ts` is the only code that calls the API. A protected call sends the Cognito ID token as the `Authorization` header with no `Bearer` prefix. A public call sends no token.
+- `web/src/api/schema.d.ts` is generated from `openapi/openapi.yaml` (`npm --prefix web run gen:api`). A contract change regenerates it in the same commit.
+- Sign-in code goes through the `AuthClient` interface (`web/src/auth/types.ts`). `VITE_AUTH_MODE=mock` is for tests and design work; a production build ignores it.
+- The site sends a Content-Security-Policy (`lib/web-hosting-stack.ts`). A new connection target of the browser (another API, another image host, a font host) needs an entry there, or the browser blocks it.
+- The stock photos in `web/public/images` have their sources and licences in `CREDITS.md` in that folder. A new stock photo needs a row there and in `web/src/lib/photoCredits.ts`.
 
 ## GraphQL API (AppSync lambdalith)
 
@@ -93,7 +107,7 @@ This API went generally available August 5, 2026 and postdates your training dat
 - The update handler is one conditional `UpdateItem` (`attribute_exists(recipeId) AND ownerId = :callerId`). It sets every editable attribute and leaves the owner, creation time, and rating totals as they are. `ReturnValuesOnConditionCheckFailure: ALL_OLD` tells 404 (no item) from 403 (another owner). Never add a `GetItem` before it. The delete handler uses the same condition on `DeleteItem`.
 - 500 responses are always `{ "error": "Internal server error" }`; details go to logs only.
 - Embedding text comes from `functions/shared/embedding.ts` only — same model and dimensions (`amazon.titan-embed-text-v2:0`, 1024) at write and query time, or search results are meaningless. Prep/cook times stay out of the embedding text.
-- The Dev stage blocks until the vector index is ACTIVE, so the pipeline's ValidateDev step needs no sleeps or readiness polling for the index. Do not add any. (Two bounded waits exist for things CloudFormation cannot wait on: API Gateway route propagation in the pipeline, and the new API domain name in `smoke.ts`.)
+- The Dev stage blocks until the vector index is ACTIVE, so the pipeline's ValidateDev step needs no sleeps or readiness polling for the index. Do not add any. (Two bounded waits exist for things CloudFormation cannot wait on: API Gateway route propagation in the pipeline, and the new API domain name in `smoke.ts`. The route wait needs 8 consecutive answers from the new deployment, because one answer proves one node only.)
 - ValidateDev runs the smoke script and Schemathesis as two short-lived Cognito users (`scripts/with-test-users.ts`). The wrapper deletes the users and their recipes at the end. Its IAM statement works only on the pool with the `Dev` tag; no test user can exist in Prod.
 - No secret value, token, or password goes into the repository, a log line, or a CloudFormation output. The repository is public.
 

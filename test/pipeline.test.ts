@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { App } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { describe, expect, it } from "vitest";
@@ -20,12 +22,19 @@ const stack = new PipelineStack(app, "RecipecatalogPipeline", {
 });
 const template = Template.fromStack(stack);
 
+interface PipelineAction {
+  Name?: string;
+  RunOrder?: number;
+  ActionTypeId?: { Category?: string };
+  Configuration?: { EnvironmentVariables?: string };
+}
+
 interface PipelineResource {
   Properties?: {
     Name?: string;
     Stages?: {
       Name?: string;
-      Actions?: { Name?: string; ActionTypeId?: { Category?: string } }[];
+      Actions?: PipelineAction[];
     }[];
   };
 }
@@ -65,6 +74,39 @@ const validateDevCommands = (): string[] => {
   );
   if (!commands) throw new Error("No project runs the smoke script");
   return commands;
+};
+
+/** The build commands of every project that runs a command with `marker`. */
+const commandListsWith = (marker: string): string[][] => {
+  const projects = template.findResources("AWS::CodeBuild::Project") as Record<
+    string,
+    { Properties?: { Source?: { BuildSpec?: unknown } } }
+  >;
+  return Object.values(projects)
+    .map((project) => {
+      const spec = project.Properties?.Source?.BuildSpec;
+      if (typeof spec !== "string") return [];
+      const parsed = JSON.parse(spec) as { phases?: { build?: { commands?: string[] } } };
+      return parsed.phases?.build?.commands ?? [];
+    })
+    .filter((list) => list.some((command) => command.includes(marker)));
+};
+
+/** The actions of one pipeline stage, by name. */
+const actionsOfStage = (stageName: string): Map<string, PipelineAction> => {
+  const stage = (pipelineResource().Properties?.Stages ?? []).find(
+    (candidate) => candidate.Name === stageName,
+  );
+  return new Map((stage?.Actions ?? []).map((action) => [action.Name ?? "", action]));
+};
+
+/** The variables that the pipeline passes to an action, by name. */
+const variablesOf = (action: PipelineAction | undefined): Record<string, string> => {
+  const variables = JSON.parse(action?.Configuration?.EnvironmentVariables ?? "[]") as {
+    name: string;
+    value: string;
+  }[];
+  return Object.fromEntries(variables.map((variable) => [variable.name, variable.value]));
 };
 
 const stageOf = (name: string): AppStage => {
@@ -139,12 +181,26 @@ describe("pipeline stack", () => {
     expect(actions).not.toContain("apigateway:GET");
   });
 
-  it("waits for the routes on the newest protected route, which answers 401 with no token", () => {
+  it("waits on the newest protected route, which answers 401 with no token", () => {
     const poll = validateDevCommands().find((command) => command.includes("route propagation"));
     expect(poll).toContain('"${API_URL}me/recipes"');
-    expect(poll).toContain('= "401" ] && break');
-    // The poll is bounded: it cannot hold the pipeline when the API is broken.
-    expect(poll).toContain("seq 1 30");
+    expect(poll).toContain('= "401" ]');
+  });
+
+  it("goes on only after 8 consecutive answers from the new deployment", () => {
+    // One 401 proves one API Gateway node. A node that still serves the old
+    // deployment answers something else, and the count starts again.
+    const poll = validateDevCommands().find((command) => command.includes("route propagation"));
+    expect(poll).toMatch(/^ok=0; for i in /);
+    expect(poll).toContain("then ok=$((ok + 1)); else ok=0;");
+    expect(poll).toContain('[ "$ok" -ge 8 ] && break');
+  });
+
+  it("bounds the route wait: 90 tries, 2 seconds apart", () => {
+    // The poll cannot hold the pipeline when the API is broken.
+    const poll = validateDevCommands().find((command) => command.includes("route propagation"));
+    expect(poll).toContain("seq 1 90");
+    expect(poll).toContain("sleep 2; done");
   });
 
   it("passes the Schemathesis command to the wrapper in single quotes", () => {
@@ -192,6 +248,164 @@ describe("pipeline stack", () => {
     Template.fromStack(stageOf("Prod").webStack).hasResourceProperties("AWS::Amplify::Domain", {
       DomainName: "recipes.philipdamra.dev",
     });
+  });
+
+  it("tests and builds the web application before synthesis", () => {
+    // A failing web test, a type error, or a contract that the web client no
+    // longer matches stops the pipeline before anything deploys. The build
+    // generates the API types from openapi.yaml and then checks the types.
+    const [commands] = commandListsWith("npx cdk synth");
+    expect(commands).toEqual([
+      "npm ci",
+      "npm test",
+      "npm --prefix web ci",
+      "npm --prefix web test",
+      "npm --prefix web run build",
+      "npx cdk synth",
+    ]);
+  });
+
+  it("runs the Playwright specs in the Playwright image of the locked version", () => {
+    // The browsers in the image must match the installed Playwright version
+    // exactly, so the image tag comes from the lock file.
+    const lock = JSON.parse(
+      readFileSync(fileURLToPath(new URL("../web/package-lock.json", import.meta.url)), "utf8"),
+    ) as { packages: Record<string, { version?: string }> };
+    const version = lock.packages["node_modules/@playwright/test"]?.version;
+    expect(version).toMatch(/^\d+\.\d+\.\d+$/);
+
+    const projects = Object.values(
+      template.findResources("AWS::CodeBuild::Project") as Record<
+        string,
+        {
+          Properties?: {
+            Source?: { BuildSpec?: string };
+            Environment?: {
+              Image?: string;
+              EnvironmentVariables?: { Name?: string; Value?: string }[];
+            };
+          };
+        }
+      >,
+    ).filter((project) => project.Properties?.Source?.BuildSpec?.includes("test:e2e"));
+    expect(projects).toHaveLength(1);
+    const environment = projects[0]?.Properties?.Environment;
+    expect(environment?.Image).toBe(`mcr.microsoft.com/playwright:v${version}-noble`);
+    // CI makes the Playwright configuration start its own server and retry.
+    expect(environment?.EnvironmentVariables).toContainEqual(
+      expect.objectContaining({ Name: "CI", Value: "true" }),
+    );
+    expect(commandListsWith("test:e2e")).toEqual([
+      ["npm --prefix web ci", "npm --prefix web run test:e2e"],
+    ]);
+  });
+
+  it("runs the Playwright specs beside ValidateDev and deploys the Dev site only after both", () => {
+    const actions = actionsOfStage("Dev");
+    const validate = actions.get("ValidateDev")?.RunOrder;
+    const e2e = actions.get("WebE2E")?.RunOrder;
+    const deployWeb = actions.get("DeployWebDev")?.RunOrder;
+    expect(e2e).toBe(validate);
+    expect(deployWeb).toBeGreaterThan(e2e!);
+  });
+
+  it("deploys the Dev site after ValidateDev passed", () => {
+    const actions = actionsOfStage("Dev");
+    const validate = actions.get("ValidateDev")?.RunOrder;
+    const deployWeb = actions.get("DeployWebDev")?.RunOrder;
+    expect(validate).toBeDefined();
+    expect(deployWeb).toBeGreaterThan(validate!);
+  });
+
+  it("deploys the Prod site after the Prod stacks, behind the approval", () => {
+    const actions = actionsOfStage("Prod");
+    const deployWeb = actions.get("DeployWebProd")?.RunOrder;
+    expect(deployWeb).toBeGreaterThan(actions.get("Recipecatalog.Deploy")!.RunOrder!);
+    expect(deployWeb).toBeGreaterThan(actions.get("RecipecatalogWeb.Deploy")!.RunOrder!);
+    expect(deployWeb).toBeGreaterThan(actions.get("PromoteToProd")!.RunOrder!);
+  });
+
+  it.each([
+    ["Dev", "DeployWebDev"],
+    ["Prod", "DeployWebProd"],
+  ])("builds the %s site with the outputs of its own stage (%s)", (stageName, actionName) => {
+    const variables = variablesOf(actionsOfStage(stageName).get(actionName));
+    expect(Object.keys(variables).sort()).toEqual([
+      "AMPLIFY_APP_ID",
+      "VITE_API_URL",
+      "VITE_USER_POOL_CLIENT_ID",
+      "VITE_USER_POOL_ID",
+    ]);
+    // The site of a stage talks to the API and the user pool of that stage.
+    expect(variables.VITE_API_URL).toMatch(new RegExp(`^#\\{\\w*${stageName}Recipecatalog\\w*\\.ApiBaseUrl\\}$`));
+    expect(variables.VITE_USER_POOL_ID).toMatch(new RegExp(`${stageName}Recipecatalog\\w*\\.UserPoolId\\}$`));
+    expect(variables.VITE_USER_POOL_CLIENT_ID).toMatch(
+      new RegExp(`${stageName}Recipecatalog\\w*\\.UserPoolClientId\\}$`),
+    );
+    expect(variables.AMPLIFY_APP_ID).toMatch(
+      new RegExp(`${stageName}RecipecatalogWeb\\w*\\.WebAppId\\}$`),
+    );
+  });
+
+  it("builds the site, puts its files at the top level of a zip archive, and uploads it", () => {
+    const lists = commandListsWith("scripts/deploy-web.ts");
+    // One project for Dev and one for Prod, with the same commands.
+    expect(lists).toHaveLength(2);
+    for (const commands of lists) {
+      expect(commands).toEqual([
+        "npm ci",
+        "npm --prefix web ci",
+        "npm --prefix web run build",
+        `python3 -c "import shutil; shutil.make_archive('web/dist', 'zip', 'web/dist')"`,
+        "npx tsx scripts/deploy-web.ts web/dist.zip",
+      ]);
+    }
+  });
+
+  it("lets each web deploy step deploy only to the branch with the tag of its own stage", () => {
+    const statements = allStatements().filter((statement) =>
+      actionsOf(statement).includes("amplify:CreateDeployment"),
+    );
+    expect(statements).toHaveLength(2);
+    for (const statement of statements) {
+      expect(actionsOf(statement).sort()).toEqual([
+        "amplify:CreateDeployment",
+        "amplify:ListJobs",
+        "amplify:StartDeployment",
+      ]);
+      expect(JSON.stringify(statement.Resource)).toContain(":apps/*/branches/main");
+      expect(JSON.stringify(statement.Resource)).not.toContain("/jobs/");
+    }
+    const tagValues = statements.map(
+      (statement) => statement.Condition?.StringEquals?.["aws:ResourceTag/recipecatalog:environment"],
+    );
+    expect(tagValues.sort()).toEqual(["Dev", "Prod"]);
+  });
+
+  it("limits the job actions, which support no tag condition, to jobs of the main branch", () => {
+    const statements = allStatements().filter((statement) =>
+      actionsOf(statement).includes("amplify:GetJob"),
+    );
+    expect(statements).toHaveLength(2);
+    for (const statement of statements) {
+      expect(actionsOf(statement).sort()).toEqual(["amplify:GetJob", "amplify:StopJob"]);
+      expect(JSON.stringify(statement.Resource)).toContain(":apps/*/branches/main/jobs/*");
+    }
+  });
+
+  it("gives the pipeline no other Amplify action", () => {
+    const amplifyActions = new Set(
+      allStatements()
+        .flatMap(actionsOf)
+        .filter((action) => action.startsWith("amplify:")),
+    );
+    expect([...amplifyActions].sort()).toEqual([
+      "amplify:CreateDeployment",
+      "amplify:GetJob",
+      "amplify:ListJobs",
+      "amplify:StartDeployment",
+      "amplify:StopJob",
+    ]);
   });
 
   it("selects the Node 24 runtime in every CodeBuild project", () => {
