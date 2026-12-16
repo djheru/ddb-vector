@@ -12,6 +12,12 @@ export interface AppStageProps extends StageProps {
    * personal sandbox leaves it out and gets the generated AWS addresses.
    */
   readonly domain?: SiteDomain;
+  /**
+   * The name of the pipeline role that uploads the web build of this stage
+   * (`webDeployRoleNameOf`). The role must exist before the stage deploys. A
+   * personal sandbox leaves it out: no pipeline deploys to it.
+   */
+  readonly webDeployRoleName?: string;
 }
 
 /**
@@ -30,6 +36,8 @@ export class AppStage extends Stage {
   readonly webAppId: CfnOutput;
   readonly webDefaultUrl: CfnOutput;
   readonly webUrl: CfnOutput;
+  /** The pipeline role that uploads the web build. A sandbox has none. */
+  readonly webDeployRoleName: string | undefined;
   readonly stack: RecipecatalogStack;
   readonly webStack: WebHostingStack;
 
@@ -39,8 +47,12 @@ export class AppStage extends Stage {
       stage: props.stage,
       ...(props.domain ? { domain: props.domain } : {}),
     };
+    this.webDeployRoleName = props.webDeployRoleName;
     this.stack = new RecipecatalogStack(this, "Recipecatalog", shared);
-    this.webStack = new WebHostingStack(this, "RecipecatalogWeb", shared);
+    this.webStack = new WebHostingStack(this, "RecipecatalogWeb", {
+      ...shared,
+      ...(props.webDeployRoleName ? { deployRoleName: props.webDeployRoleName } : {}),
+    });
 
     this.apiUrl = this.stack.apiUrl;
     this.apiBaseUrl = this.stack.apiBaseUrl;

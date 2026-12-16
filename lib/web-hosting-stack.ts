@@ -1,6 +1,7 @@
 import type { StackProps } from "aws-cdk-lib";
 import { CfnOutput, Stack, Stage, Tags } from "aws-cdk-lib";
 import { CfnApp, CfnBranch, CfnDomain } from "aws-cdk-lib/aws-amplify";
+import { Policy, PolicyStatement, Role } from "aws-cdk-lib/aws-iam";
 import type { Construct } from "constructs";
 import { dump } from "js-yaml";
 import { ENVIRONMENT_TAG, WEB_BRANCH_NAME, apiDomainNameOf } from "./stage-config";
@@ -10,7 +11,24 @@ export interface WebHostingStackProps extends StackProps {
   readonly stage: StageName;
   /** The site domain. A stage with no domain serves the generated Amplify address. */
   readonly domain?: SiteDomain;
+  /**
+   * The name of the pipeline role that uploads the web build. The role must
+   * exist before this stack deploys. A stage with no pipeline leaves it out.
+   */
+  readonly deployRoleName?: string;
 }
+
+/**
+ * The calls of one manual deployment (`scripts/web-deploy.ts`): stop a job
+ * that never started, create the deployment, start it, and read its result.
+ */
+const WEB_DEPLOY_ACTIONS = [
+  "amplify:ListJobs",
+  "amplify:StopJob",
+  "amplify:CreateDeployment",
+  "amplify:StartDeployment",
+  "amplify:GetJob",
+];
 
 /**
  * A request for a path with no file extension is a client-side route, so the
@@ -135,9 +153,30 @@ export class WebHostingStack extends Stack {
       enableAutoBuild: false,
     });
 
-    // The pipeline role can start a deployment only on a branch with the tag
-    // of its own stage. The app carries the tag too, for the same condition.
+    // The tag names the stage of the app and the branch. No IAM policy reads it.
     Tags.of(this).add(ENVIRONMENT_TAG, environmentName);
+
+    if (props.deployRoleName) {
+      // The pipeline stack cannot name this app: it deploys before this stack.
+      // So this stack gives the pipeline's deploy role its permissions.
+      //
+      // Amplify does not check every call on the branch ARN. On 2026-12-16 it
+      // refused `ListJobs` on `<branch ARN>/jobs/*`, although the service
+      // authorization reference lists the branch for that action. The
+      // reference is not a safe source for the other actions either, so the
+      // statement names the branch and every path under it. It names no other
+      // app and no other branch. A tag condition cannot do this: a path under
+      // a branch has no tags.
+      new Policy(this, "WebDeployPolicy", {
+        roles: [Role.fromRoleName(this, "PipelineWebDeployRole", props.deployRoleName)],
+        statements: [
+          new PolicyStatement({
+            actions: WEB_DEPLOY_ACTIONS,
+            resources: [branch.attrArn, `${branch.attrArn}/*`],
+          }),
+        ],
+      });
+    }
 
     const defaultUrl = `https://${branch.attrBranchName}.${app.attrDefaultDomain}`;
 

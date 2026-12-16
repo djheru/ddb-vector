@@ -3,7 +3,7 @@ import { Match, Template } from "aws-cdk-lib/assertions";
 import { load } from "js-yaml";
 import { describe, expect, it } from "vitest";
 import { AppStage } from "../lib/app-stage";
-import { SITE_DOMAINS } from "../lib/stage-config";
+import { SITE_DOMAINS, webDeployRoleNameOf } from "../lib/stage-config";
 
 const TEST_ENV = { account: "111111111111", region: "us-east-1" };
 // The web stack has no Lambda code, but the stage also holds the API stack.
@@ -13,12 +13,14 @@ const synthWeb = (
   id: string,
   stage: "dev" | "prod",
   withDomain: boolean,
+  webDeployRoleName?: string,
 ): { template: Template; stackName: string } => {
   const app = new App({ context: NO_BUNDLING_CONTEXT });
   const appStage = new AppStage(app, id, {
     stage,
     env: TEST_ENV,
     ...(withDomain ? { domain: SITE_DOMAINS[stage] } : {}),
+    ...(webDeployRoleName ? { webDeployRoleName } : {}),
   });
   return {
     template: Template.fromStack(appStage.webStack),
@@ -26,9 +28,29 @@ const synthWeb = (
   };
 };
 
-const dev = synthWeb("Dev", "dev", true);
-const prod = synthWeb("Prod", "prod", true);
+// The pipeline gives Dev and Prod the name of its web deploy role. A sandbox
+// has no pipeline.
+const dev = synthWeb("Dev", "dev", true, webDeployRoleNameOf("Dev"));
+const prod = synthWeb("Prod", "prod", true, webDeployRoleNameOf("Prod"));
 const sandbox = synthWeb("Sandbox-ci", "dev", false);
+
+interface DeployPolicyResource {
+  Properties?: {
+    Roles?: unknown[];
+    PolicyDocument?: {
+      Statement?: { Effect?: string; Action?: string[]; Resource?: unknown[]; Condition?: unknown }[];
+    };
+  };
+}
+
+const deployPoliciesOf = (template: Template): DeployPolicyResource[] =>
+  Object.values(template.findResources("AWS::IAM::Policy") as Record<string, DeployPolicyResource>);
+
+const logicalIdOf = (template: Template, type: string): string => {
+  const ids = Object.keys(template.findResources(type));
+  if (ids.length !== 1) throw new Error(`Expected one ${type}, found ${ids.length}`);
+  return ids[0]!;
+};
 
 interface AppResource {
   Properties?: {
@@ -181,7 +203,41 @@ describe("web hosting stack", () => {
     sandbox.template.resourceCountIs("AWS::Amplify::Domain", 0);
   });
 
-  it("tags the app and the branch: the pipeline can deploy only to its own stage", () => {
+  it.each([
+    ["Dev", dev],
+    ["Prod", prod],
+  ])("gives the web deploy role of the pipeline its permissions (%s)", (stageName, { template }) => {
+    const policies = deployPoliciesOf(template);
+    expect(policies).toHaveLength(1);
+    expect(policies[0]?.Properties?.Roles).toEqual([`Recipecatalog-WebDeploy-${stageName}`]);
+  });
+
+  it("lets the deploy role run a manual deployment on the branch of this app, and nothing else", () => {
+    const statements = deployPoliciesOf(dev.template)[0]?.Properties?.PolicyDocument?.Statement ?? [];
+    expect(statements).toHaveLength(1);
+    const [statement] = statements;
+    expect(statement?.Effect).toBe("Allow");
+    expect([...(statement?.Action ?? [])].sort()).toEqual([
+      "amplify:CreateDeployment",
+      "amplify:GetJob",
+      "amplify:ListJobs",
+      "amplify:StartDeployment",
+      "amplify:StopJob",
+    ]);
+    expect(statement?.Condition).toBeUndefined();
+
+    // Amplify checks ListJobs on `<branch ARN>/jobs/*`, not on the branch ARN.
+    // The statement names the branch of this stack and every path under it:
+    // no wildcard in the app id, and no other branch.
+    const branchArn = { "Fn::GetAtt": [logicalIdOf(dev.template, "AWS::Amplify::Branch"), "Arn"] };
+    expect(statement?.Resource).toEqual([branchArn, { "Fn::Join": ["", [branchArn, "/*"]] }]);
+  });
+
+  it("gives a sandbox no deploy policy: no pipeline deploys to it", () => {
+    sandbox.template.resourceCountIs("AWS::IAM::Policy", 0);
+  });
+
+  it("tags the app and the branch with the name of the stage", () => {
     const tag = { Key: "recipecatalog:environment", Value: "Dev" };
     dev.template.hasResourceProperties("AWS::Amplify::App", { Tags: Match.arrayWith([tag]) });
     dev.template.hasResourceProperties("AWS::Amplify::Branch", { Tags: Match.arrayWith([tag]) });

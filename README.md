@@ -210,8 +210,11 @@ and the upload bucket.
 
 The upload is `scripts/deploy-web.ts`: it creates an Amplify deployment, sends
 a zip archive of `web/dist` to the upload address, starts the job, and waits
-for the result. The pipeline role can deploy only to the branch that carries
-the tag of its own stage.
+for the result. The step runs as a role with a fixed name
+(`Recipecatalog-WebDeploy-<Stage>`). The pipeline stack gives the role no
+Amplify permission, because it cannot know the app id. The web stack of the
+stage gives the role five actions on the branch of its own app, so the Dev
+step cannot change the Prod site.
 
 To deploy a build by hand (a sandbox stage has no pipeline):
 

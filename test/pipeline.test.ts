@@ -362,50 +362,42 @@ describe("pipeline stack", () => {
     }
   });
 
-  it("lets each web deploy step deploy only to the branch with the tag of its own stage", () => {
-    const statements = allStatements().filter((statement) =>
-      actionsOf(statement).includes("amplify:CreateDeployment"),
+  it.each([
+    ["Dev", "DeployWebDev"],
+    ["Prod", "DeployWebProd"],
+  ])("runs the %s web deploy step as a role with a fixed name (%s)", (stageName, marker) => {
+    // The pipeline stack deploys before the stage stacks, so it cannot name the
+    // Amplify app of a stage. The role has a fixed name instead, and the web
+    // stack of the stage gives the role its permissions on its own app.
+    const roleName = `Recipecatalog-WebDeploy-${stageName}`;
+    const roles = template.findResources("AWS::IAM::Role", {
+      Properties: { RoleName: roleName },
+    }) as Record<string, { Properties?: { AssumeRolePolicyDocument?: unknown } }>;
+    const [roleId, ...others] = Object.keys(roles);
+    expect(others).toHaveLength(0);
+    expect(JSON.stringify(roles[roleId ?? ""]?.Properties?.AssumeRolePolicyDocument)).toContain(
+      "codebuild.amazonaws.com",
     );
-    expect(statements).toHaveLength(2);
-    for (const statement of statements) {
-      expect(actionsOf(statement).sort()).toEqual([
-        "amplify:CreateDeployment",
-        "amplify:ListJobs",
-        "amplify:StartDeployment",
-      ]);
-      expect(JSON.stringify(statement.Resource)).toContain(":apps/*/branches/main");
-      expect(JSON.stringify(statement.Resource)).not.toContain("/jobs/");
-    }
-    const tagValues = statements.map(
-      (statement) => statement.Condition?.StringEquals?.["aws:ResourceTag/recipecatalog:environment"],
-    );
-    expect(tagValues.sort()).toEqual(["Dev", "Prod"]);
+
+    const projects = template.findResources("AWS::CodeBuild::Project", {
+      Properties: { ServiceRole: { "Fn::GetAtt": [roleId, "Arn"] } },
+    }) as Record<string, { Properties?: { Description?: string } }>;
+    const descriptions = Object.values(projects).map((project) => project.Properties?.Description ?? "");
+    expect(descriptions).toHaveLength(1);
+    expect(descriptions[0]).toContain(marker);
   });
 
-  it("limits the job actions, which support no tag condition, to jobs of the main branch", () => {
-    const statements = allStatements().filter((statement) =>
-      actionsOf(statement).includes("amplify:GetJob"),
-    );
-    expect(statements).toHaveLength(2);
-    for (const statement of statements) {
-      expect(actionsOf(statement).sort()).toEqual(["amplify:GetJob", "amplify:StopJob"]);
-      expect(JSON.stringify(statement.Resource)).toContain(":apps/*/branches/main/jobs/*");
-    }
+  it.each(["Dev", "Prod"])("gives the %s web stack the name of its deploy role", (stageName) => {
+    Template.fromStack(stageOf(stageName).webStack).hasResourceProperties("AWS::IAM::Policy", {
+      Roles: [`Recipecatalog-WebDeploy-${stageName}`],
+    });
   });
 
-  it("gives the pipeline no other Amplify action", () => {
-    const amplifyActions = new Set(
-      allStatements()
-        .flatMap(actionsOf)
-        .filter((action) => action.startsWith("amplify:")),
-    );
-    expect([...amplifyActions].sort()).toEqual([
-      "amplify:CreateDeployment",
-      "amplify:GetJob",
-      "amplify:ListJobs",
-      "amplify:StartDeployment",
-      "amplify:StopJob",
-    ]);
+  it("holds no Amplify permission in the pipeline stack: the web stack of each stage grants it", () => {
+    const amplifyActions = allStatements()
+      .flatMap(actionsOf)
+      .filter((action) => action.startsWith("amplify:"));
+    expect(amplifyActions).toEqual([]);
   });
 
   it("selects the Node 24 runtime in every CodeBuild project", () => {

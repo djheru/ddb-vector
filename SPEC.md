@@ -583,7 +583,7 @@ The service gets a public web application. Anyone browses and searches. A signed
 - `lib/stage-config.ts` maps each pipeline stage to a site domain and a hosted zone id. The API is at `api.<site domain>`: an ACM certificate validated through the zone, a regional API Gateway domain (TLS 1.2), and an alias record. A sandbox has no domain.
 - The site and the API are different origins, so CORS applies. Every Lambda response and every gateway response carries `Access-Control-Allow-Origin: *`. `lib/openapi.ts` adds an `OPTIONS` mock method to every path of the API definition at synth. `openapi.yaml` holds no `OPTIONS` operation.
 - `<Stage>-RecipecatalogWeb` declares an Amplify Hosting app (no repository), one branch (`main`), a rewrite rule for client-side routes, security headers with a Content-Security-Policy, and the domain association. The pipeline uploads each build as a manual deployment.
-- Pipeline roles reach stage resources through the `recipecatalog:environment` tag (IAM condition `aws:ResourceTag`), because the stage stacks deploy after the pipeline stack.
+- The stage stacks deploy after the pipeline stack, so a pipeline role cannot name a stage resource by ARN. `ValidateDev` reaches the user pool through the `recipecatalog:environment` tag (IAM condition `aws:ResourceTag`). A web deploy step has a role with a fixed name (`Recipecatalog-WebDeploy-<Stage>`), and the web stack of the stage gives that role its Amplify permissions.
 
 ### 21.5 Validation
 
@@ -597,7 +597,7 @@ The service gets a public web application. Anyone browses and searches. A signed
 - Synth runs `npm --prefix web ci`, `npm --prefix web test`, and `npm --prefix web run build` before `cdk synth`. The build generates the API types from `openapi/openapi.yaml`, checks the types, and builds the bundle.
 - `WebE2E` runs the Playwright specs (`npm --prefix web run test:e2e`) beside `ValidateDev`. Its build image is `mcr.microsoft.com/playwright:v<version>-noble`; the version comes from `web/package-lock.json`. The specs mock the API in the browser and use the mock account store, so they need no deployed stage.
 - `DeployWebDev` runs after `ValidateDev` and `WebE2E`. `DeployWebProd` runs after the Prod stacks. Each one builds `web/` with the outputs of its stage (`VITE_API_URL`, `VITE_USER_POOL_ID`, `VITE_USER_POOL_CLIENT_ID`), makes a zip archive with the files at the top level, and runs `scripts/deploy-web.ts` (`ListJobs`, stop unstarted jobs, `CreateDeployment`, upload, `StartDeployment`, poll `GetJob`).
-- IAM of a deploy step: `amplify:ListJobs`, `amplify:CreateDeployment`, `amplify:StartDeployment` on `apps/*/branches/main` with the tag condition of its stage; `amplify:GetJob` and `amplify:StopJob` on `apps/*/branches/main/jobs/*` (a job has no tags).
+- IAM of a deploy step: the pipeline stack creates the role `Recipecatalog-WebDeploy-<Stage>` with no Amplify permission. `WebDeployPolicy` in `<Stage>-RecipecatalogWeb` gives the role `amplify:ListJobs`, `amplify:StopJob`, `amplify:CreateDeployment`, `amplify:StartDeployment`, and `amplify:GetJob` on the branch ARN of its own app and on `<branch ARN>/*`. Amplify checks `ListJobs` on `<branch ARN>/jobs/*` (its own refusal on 2026-12-16), not on the branch ARN that the service authorization reference lists, and such a path has no tags. A sandbox stage has no pipeline role and no policy.
 
 ### 21.6 Limits that this change accepts
 
@@ -606,5 +606,4 @@ The service gets a public web application. Anyone browses and searches. A signed
 - The search route is public and calls Bedrock; the route throttle is the cost limit. AWS WAF is the next step for a real launch.
 - Cognito sends email from its default sender, which has a low daily limit.
 - The display name on a recipe or comment is a copy from the time of the write. A later name change does not update it.
-- `amplify:GetJob` and `amplify:StopJob` of the web deploy steps cover the jobs of every Amplify branch named `main` in the account, because a job supports no tag condition.
 - A write that meets transaction conflicts on all 4 attempts returns 500.

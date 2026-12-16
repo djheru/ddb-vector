@@ -7,7 +7,7 @@ import {
   CfnProject,
   LinuxBuildImage,
 } from "aws-cdk-lib/aws-codebuild";
-import { PolicyStatement } from "aws-cdk-lib/aws-iam";
+import { PolicyStatement, Role, ServicePrincipal } from "aws-cdk-lib/aws-iam";
 import {
   CodeBuildStep,
   CodePipeline,
@@ -17,7 +17,7 @@ import {
 } from "aws-cdk-lib/pipelines";
 import type { Construct } from "constructs";
 import { AppStage } from "./app-stage";
-import { ENVIRONMENT_TAG, SITE_DOMAINS, WEB_BRANCH_NAME } from "./stage-config";
+import { ENVIRONMENT_TAG, SITE_DOMAINS, webDeployRoleNameOf } from "./stage-config";
 
 // Schemathesis v3 CLI flags are used in ValidateDev. Schemathesis changed CLI
 // flags between major versions; if this pin ever crosses a major version,
@@ -119,6 +119,7 @@ export class PipelineStack extends Stack {
       stage: "dev",
       env,
       domain: SITE_DOMAINS.dev,
+      webDeployRoleName: webDeployRoleNameOf("Dev"),
     });
 
     // ignored_auth is excluded: in this Schemathesis version it reports a
@@ -204,9 +205,22 @@ export class PipelineStack extends Stack {
     // into the bundle at build time) and uploads the build to the branch of
     // that stage. The site and the API of a stage always come from one commit.
     const deployWeb = (id: string, stage: AppStage): CodeBuildStep => {
-      const branches = `arn:${this.partition}:amplify:${this.region}:${this.account}:apps/*/branches/${WEB_BRANCH_NAME}`;
+      // The app id is not known when this stack deploys, so this stack gives
+      // the role no Amplify permission. The role has a fixed name, and the web
+      // stack of the stage gives it the permissions on its own app
+      // (WebDeployPolicy in web-hosting-stack.ts).
+      const roleName = stage.webDeployRoleName;
+      if (!roleName) {
+        throw new Error(`Stage ${stage.stageName} has no web deploy role name for ${id}`);
+      }
+      const role = new Role(this, `${id}Role`, {
+        roleName,
+        assumedBy: new ServicePrincipal("codebuild.amazonaws.com"),
+        description: `Uploads the web build of the ${stage.stageName} stage to Amplify Hosting`,
+      });
       return new CodeBuildStep(id, {
         input: source,
+        role,
         envFromCfnOutputs: {
           VITE_API_URL: stage.apiBaseUrl,
           VITE_USER_POOL_ID: stage.userPoolId,
@@ -220,24 +234,6 @@ export class PipelineStack extends Stack {
           "npm --prefix web run build",
           `python3 -c "import shutil; shutil.make_archive('${WEB_BUILD_DIRECTORY}', 'zip', '${WEB_BUILD_DIRECTORY}')"`,
           `npx tsx scripts/deploy-web.ts ${WEB_ARCHIVE}`,
-        ],
-        rolePolicyStatements: [
-          // The app id is not known when this stack deploys. The tag condition
-          // limits the statement to the branch of this stage.
-          new PolicyStatement({
-            actions: ["amplify:ListJobs", "amplify:CreateDeployment", "amplify:StartDeployment"],
-            resources: [branches],
-            conditions: {
-              StringEquals: { [`aws:ResourceTag/${ENVIRONMENT_TAG}`]: stage.stageName },
-            },
-          }),
-          // A job has no tags (service authorization reference), so no tag
-          // condition can limit this statement. It is limited to jobs of a
-          // branch with the name of the web branch.
-          new PolicyStatement({
-            actions: ["amplify:GetJob", "amplify:StopJob"],
-            resources: [`${branches}/jobs/*`],
-          }),
         ],
       });
     };
@@ -266,6 +262,7 @@ export class PipelineStack extends Stack {
       stage: "prod",
       env,
       domain: SITE_DOMAINS.prod,
+      webDeployRoleName: webDeployRoleNameOf("Prod"),
     });
     pipeline.addStage(prod, {
       pre: [new ManualApprovalStep("PromoteToProd")],
