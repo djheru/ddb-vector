@@ -17,8 +17,14 @@ const RETRY_BASE_DELAY_MS = 40;
  *
  * `recipeIds` must hold at most 100 distinct ids (the BatchGetItem limit).
  * The page size bound of 50 keeps every caller inside it.
+ *
+ * `consistent` asks for the current state of each item. It costs twice the
+ * read capacity, so only a list that follows a person's own write sets it.
  */
-export const readRecipes = async (recipeIds: string[]): Promise<Record<string, unknown>[]> => {
+export const readRecipes = async (
+  recipeIds: string[],
+  options: { consistent?: boolean } = {},
+): Promise<Record<string, unknown>[]> => {
   if (recipeIds.length === 0) return [];
   const tableName = requireEnv("TABLE_NAME");
   const found = new Map<string, Record<string, unknown>>();
@@ -31,7 +37,13 @@ export const readRecipes = async (recipeIds: string[]): Promise<Record<string, u
     if (attempt > 0) await delay(RETRY_BASE_DELAY_MS * 2 ** attempt);
     const output = await dynamodb.send(
       new BatchGetItemCommand({
-        RequestItems: { [tableName]: { Keys: keys, ...RECIPE_READ_PROJECTION } },
+        RequestItems: {
+          [tableName]: {
+            Keys: keys,
+            ...RECIPE_READ_PROJECTION,
+            ...(options.consistent && { ConsistentRead: true }),
+          },
+        },
       }),
     );
     for (const item of output.Responses?.[tableName] ?? []) {

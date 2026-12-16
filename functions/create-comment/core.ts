@@ -5,6 +5,7 @@ import { logInfo, requireEnv } from "../shared/http";
 import { uuidv7 } from "../shared/ids";
 import { notFoundFailure, success, validationFailure } from "../shared/results";
 import type { CoreResult } from "../shared/results";
+import { retryOnTransactionConflict } from "../shared/transactions";
 import {
   cancellationCodes,
   COMMENT_BODY_MAX_LENGTH,
@@ -49,33 +50,37 @@ export const createComment = async (
   try {
     // The condition check and the put are one transaction: a comment cannot
     // land on a recipe that does not exist, and no read is needed first.
-    await dynamodb.send(
-      new TransactWriteItemsCommand({
-        TransactItems: [
-          {
-            ConditionCheck: {
-              TableName: requireEnv("TABLE_NAME"),
-              Key: { recipeId: { S: recipeId } },
-              ConditionExpression: "attribute_exists(recipeId)",
-            },
-          },
-          {
-            Put: {
-              TableName: requireEnv("COMMUNITY_TABLE_NAME"),
-              Item: {
-                pk: { S: recipePartition(recipeId) },
-                sk: { S: commentSortKey(comment.commentId) },
-                commentId: { S: comment.commentId },
-                recipeId: { S: recipeId },
-                authorId: { S: comment.authorId },
-                authorName: { S: comment.authorName },
-                body: { S: comment.body },
-                createdAt: { S: comment.createdAt },
+    // A rating of the same recipe can hold the recipe item for a moment. The
+    // retry sends the same comment id, so it cannot store the comment twice.
+    await retryOnTransactionConflict(() =>
+      dynamodb.send(
+        new TransactWriteItemsCommand({
+          TransactItems: [
+            {
+              ConditionCheck: {
+                TableName: requireEnv("TABLE_NAME"),
+                Key: { recipeId: { S: recipeId } },
+                ConditionExpression: "attribute_exists(recipeId)",
               },
             },
-          },
-        ],
-      }),
+            {
+              Put: {
+                TableName: requireEnv("COMMUNITY_TABLE_NAME"),
+                Item: {
+                  pk: { S: recipePartition(recipeId) },
+                  sk: { S: commentSortKey(comment.commentId) },
+                  commentId: { S: comment.commentId },
+                  recipeId: { S: recipeId },
+                  authorId: { S: comment.authorId },
+                  authorName: { S: comment.authorName },
+                  body: { S: comment.body },
+                  createdAt: { S: comment.createdAt },
+                },
+              },
+            },
+          ],
+        }),
+      ),
     );
   } catch (error) {
     if (cancellationCodes(error)?.[0] === CONDITION_FAILED_CODE) {

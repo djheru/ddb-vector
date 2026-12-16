@@ -34,8 +34,9 @@ export const callerFromEvent = (event: APIGatewayProxyEvent): UserCaller | undef
   const claims = event.requestContext?.authorizer?.claims as Record<string, unknown> | undefined;
   const userId = nonBlank(claims?.sub);
   if (!userId) return undefined;
-  const displayName =
-    nonBlank(claims?.name) ?? nonBlank(claims?.email)?.split("@")[0] ?? FALLBACK_DISPLAY_NAME;
+  // The display name is public. The email address is not a fallback for it:
+  // a part of the address would then show on recipes and comments.
+  const displayName = nonBlank(claims?.name) ?? FALLBACK_DISPLAY_NAME;
   return { kind: "user", userId, displayName: displayName.slice(0, DISPLAY_NAME_MAX_LENGTH) };
 };
 

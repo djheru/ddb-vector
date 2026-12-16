@@ -16,6 +16,7 @@ import {
   validationFailure,
 } from "../shared/results";
 import type { CoreResult } from "../shared/results";
+import { retryOnTransactionConflict } from "../shared/transactions";
 import {
   conditionFailureItem,
   isConditionalCheckFailed,
@@ -76,29 +77,33 @@ export const updateRecipe = async (
   try {
     // One conditional write. The condition is the existence check and the
     // owner check, so there is deliberately no read before the write.
-    const output = await dynamodb.send(
-      new UpdateItemCommand({
-        TableName: requireEnv("TABLE_NAME"),
-        Key: { recipeId: { S: recipeId } },
-        UpdateExpression:
-          `SET ${attributeNames.map((name) => `#${name} = :${name}`).join(", ")}` +
-          (removesImage ? " REMOVE #imageKey" : ""),
-        ConditionExpression: isUser
-          ? "attribute_exists(recipeId) AND ownerId = :callerId"
-          : "attribute_exists(recipeId)",
-        ExpressionAttributeNames: {
-          ...Object.fromEntries(attributeNames.map((name) => [`#${name}`, name])),
-          ...(removesImage && { "#imageKey": "imageKey" }),
-        },
-        ExpressionAttributeValues: {
-          ...Object.fromEntries(attributeNames.map((name) => [`:${name}`, attributes[name]!])),
-          ...(isUser && { ":callerId": { S: caller.userId } }),
-        },
-        ReturnValues: "ALL_OLD",
-        // A failed condition returns the item, if one exists. That tells a
-        // missing recipe (404) from a recipe of another owner (403).
-        ReturnValuesOnConditionCheckFailure: "ALL_OLD",
-      }),
+    // A rating of this recipe can hold the item for a moment. The retry sends
+    // the same write; the embedding is not computed again.
+    const output = await retryOnTransactionConflict(() =>
+      dynamodb.send(
+        new UpdateItemCommand({
+          TableName: requireEnv("TABLE_NAME"),
+          Key: { recipeId: { S: recipeId } },
+          UpdateExpression:
+            `SET ${attributeNames.map((name) => `#${name} = :${name}`).join(", ")}` +
+            (removesImage ? " REMOVE #imageKey" : ""),
+          ConditionExpression: isUser
+            ? "attribute_exists(recipeId) AND ownerId = :callerId"
+            : "attribute_exists(recipeId)",
+          ExpressionAttributeNames: {
+            ...Object.fromEntries(attributeNames.map((name) => [`#${name}`, name])),
+            ...(removesImage && { "#imageKey": "imageKey" }),
+          },
+          ExpressionAttributeValues: {
+            ...Object.fromEntries(attributeNames.map((name) => [`:${name}`, attributes[name]!])),
+            ...(isUser && { ":callerId": { S: caller.userId } }),
+          },
+          ReturnValues: "ALL_OLD",
+          // A failed condition returns the item, if one exists. That tells a
+          // missing recipe (404) from a recipe of another owner (403).
+          ReturnValuesOnConditionCheckFailure: "ALL_OLD",
+        }),
+      ),
     );
     previousImageKey = output.Attributes?.imageKey?.S;
   } catch (error) {

@@ -69,7 +69,9 @@ export const listMyRecipes = async (
     item.recipeId?.S ? [item.recipeId.S] : [],
   );
   // A pointer whose recipe is gone gives no item: readRecipes leaves it out.
-  const items = await readRecipes(recipeIds);
+  // The read is consistent: a recipe from a moment ago has a pointer, and an
+  // eventually consistent read could still miss the recipe itself.
+  const items = await readRecipes(recipeIds, { consistent: true });
 
   logInfo("own recipes listed", { count: items.length, pointers: recipeIds.length });
   return success({

@@ -51,9 +51,10 @@ describe("callerFromEvent", () => {
     });
   });
 
-  it("uses the email local part when the name claim is blank", () => {
+  it("never shows a part of the email address when the name claim is blank", () => {
+    // The display name is public: it is stored on recipes and comments.
     const caller = callerFromEvent(apiEvent({ claims: { ...TEST_CLAIMS, name: "   " } }));
-    expect(caller?.displayName).toBe("ada");
+    expect(caller?.displayName).toBe("Home cook");
   });
 
   it("uses a generic name when the token has no name and no email", () => {
@@ -172,6 +173,12 @@ describe("pagination helpers", () => {
     ).toBeUndefined();
     expect(decodeStartKey("not-a-cursor", ["pk", "sk"])).toBeUndefined();
     expect(decodeStartKey(42, ["pk", "sk"])).toBeUndefined();
+  });
+
+  it("rejects a start key attribute that carries a second data type", () => {
+    // DynamoDB answers such a key with a ValidationException, which is a 500.
+    const key = { pk: { S: "RECIPE#1", N: "1" }, sk: { S: "COMMENT#2" } };
+    expect(decodeStartKey(encodeCursor(key), ["pk", "sk"])).toBeUndefined();
   });
 });
 

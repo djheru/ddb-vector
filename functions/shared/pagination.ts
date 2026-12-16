@@ -92,6 +92,9 @@ export const parsePageSize = (value: unknown): CoreResult<number> => {
   return { ok: true, value: parsed };
 };
 
+// A marshalled string attribute is { S: "..." } and nothing else.
+const STRING_ATTRIBUTE_KEY_COUNT = 1;
+
 /**
  * A list cursor is a marshalled DynamoDB LastEvaluatedKey. This accepts only a
  * cursor with exactly the given attributes, all strings. Anything else returns
@@ -106,7 +109,12 @@ export const decodeStartKey = (
   if (!isRecord(decoded) || Object.keys(decoded).length !== fields.length) return undefined;
   const valid = fields.every((field) => {
     const attribute = decoded[field];
-    return isRecord(attribute) && typeof attribute.S === "string";
+    // Exactly one data type: DynamoDB rejects { S, N } with a ValidationException.
+    return (
+      isRecord(attribute) &&
+      Object.keys(attribute).length === STRING_ATTRIBUTE_KEY_COUNT &&
+      typeof attribute.S === "string"
+    );
   });
   return valid ? (decoded as Record<string, AttributeValue>) : undefined;
 };

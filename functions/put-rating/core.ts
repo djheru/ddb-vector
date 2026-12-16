@@ -10,6 +10,11 @@ import { summarizeRatings } from "../shared/recipe-view";
 import { notFoundFailure, success, validationFailure } from "../shared/results";
 import type { CoreResult } from "../shared/results";
 import {
+  isTransactionConflict,
+  TRANSACTION_CONFLICT_ATTEMPTS,
+  waitAfterTransactionConflict,
+} from "../shared/transactions";
+import {
   cancellationCodes,
   CONDITION_FAILED_CODE,
   isRecord,
@@ -20,9 +25,10 @@ import {
 
 const dynamodb = new DynamoDBClient({});
 
-// A second attempt covers two parallel requests of the same user for the same
-// recipe. More contention than that is not a real use of the API.
-const RATING_WRITE_ATTEMPTS = 2;
+// A new attempt covers a parallel request of the same user and a transaction
+// of another request on the same recipe (a second rating, a comment). Each
+// attempt reads again, because the other request can change the totals.
+const RATING_WRITE_ATTEMPTS = TRANSACTION_CONFLICT_ATTEMPTS;
 const RATING_ITEM_INDEX = 0;
 const RECIPE_ITEM_INDEX = 1;
 
@@ -71,6 +77,7 @@ export const rateRecipe = async (
   };
 
   for (let attempt = 0; attempt < RATING_WRITE_ATTEMPTS; attempt += 1) {
+    if (attempt > 0) await waitAfterTransactionConflict(attempt);
     // The new totals depend on the caller's earlier rating, so both reads
     // come first. They are independent and run together.
     const [storedRating, storedRecipe] = await Promise.all([
@@ -147,8 +154,11 @@ export const rateRecipe = async (
       if (codes?.[RECIPE_ITEM_INDEX] === CONDITION_FAILED_CODE) {
         return notFoundFailure("Recipe not found");
       }
-      // The caller's rating changed after the read: read again and retry.
-      if (codes?.[RATING_ITEM_INDEX] === CONDITION_FAILED_CODE) continue;
+      // The caller's rating changed after the read, or another transaction
+      // held one of the two items. Nothing was written: read again and retry.
+      if (codes?.[RATING_ITEM_INDEX] === CONDITION_FAILED_CODE || isTransactionConflict(error)) {
+        continue;
+      }
       throw error;
     }
 
@@ -156,5 +166,5 @@ export const rateRecipe = async (
     return success(toOutput(recipeId, rating, sum + sumDelta, count + countDelta));
   }
 
-  throw new Error(`Rating of recipe ${recipeId} changed during ${RATING_WRITE_ATTEMPTS} attempts`);
+  throw new Error(`Rating of recipe ${recipeId} was not stored in ${RATING_WRITE_ATTEMPTS} attempts`);
 };

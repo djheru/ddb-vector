@@ -16,6 +16,7 @@ import {
   validationFailure,
 } from "../shared/results";
 import type { CoreResult } from "../shared/results";
+import { retryOnTransactionConflict } from "../shared/transactions";
 import { conditionFailureItem, isConditionalCheckFailed, UUID_PATTERN } from "../shared/types";
 
 const dynamodb = new DynamoDBClient({});
@@ -63,6 +64,8 @@ const deleteCommunityItems = async (recipeId: string): Promise<void> => {
         KeyConditionExpression: "pk = :pk",
         ExpressionAttributeValues: { ":pk": { S: recipePartition(recipeId) } },
         ProjectionExpression: "pk, sk",
+        // A comment from a moment before the delete must be in the result.
+        ConsistentRead: true,
         Limit: CLEANUP_BATCH_SIZE,
         ...(startKey && { ExclusiveStartKey: startKey }),
       }),
@@ -90,17 +93,20 @@ export const deleteRecipe = async (
   try {
     // One conditional write: the condition is the existence check and the
     // owner check. ALL_OLD returns what the cleanup needs.
-    const output = await dynamodb.send(
-      new DeleteItemCommand({
-        TableName: requireEnv("TABLE_NAME"),
-        Key: { recipeId: { S: recipeId } },
-        ConditionExpression: isUser
-          ? "attribute_exists(recipeId) AND ownerId = :callerId"
-          : "attribute_exists(recipeId)",
-        ...(isUser && { ExpressionAttributeValues: { ":callerId": { S: caller.userId } } }),
-        ReturnValues: "ALL_OLD",
-        ReturnValuesOnConditionCheckFailure: "ALL_OLD",
-      }),
+    // A rating of this recipe can hold the item for a moment.
+    const output = await retryOnTransactionConflict(() =>
+      dynamodb.send(
+        new DeleteItemCommand({
+          TableName: requireEnv("TABLE_NAME"),
+          Key: { recipeId: { S: recipeId } },
+          ConditionExpression: isUser
+            ? "attribute_exists(recipeId) AND ownerId = :callerId"
+            : "attribute_exists(recipeId)",
+          ...(isUser && { ExpressionAttributeValues: { ":callerId": { S: caller.userId } } }),
+          ReturnValues: "ALL_OLD",
+          ReturnValuesOnConditionCheckFailure: "ALL_OLD",
+        }),
+      ),
     );
     deleted = output.Attributes;
   } catch (error) {
