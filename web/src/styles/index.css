@@ -1,0 +1,176 @@
+@import "tailwindcss";
+
+/*
+ * Mise design tokens.
+ *
+ * The photography is lamp-lit and dark, so the palette comes from the lamp
+ * and the room: bottle green for the rail, a cool sage paper for the page,
+ * and one amber "lamp" accent. Chili red is for errors and deletion only.
+ */
+@theme {
+  --font-display: "Gloock", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+  --font-sans: "Figtree Variable", "Figtree", ui-sans-serif, system-ui, sans-serif;
+
+  --color-rail: #0f2a22;
+  --color-rail-raised: #183a2f;
+  --color-rail-line: #2a4c40;
+  --color-rail-text: #e9f0e7;
+  --color-rail-muted: #a3b8ab;
+
+  --color-paper: #eff2e9;
+  --color-surface: #fbfcf8;
+  --color-sunken: #e3e8dc;
+  --color-line: #d6ddce;
+  --color-line-strong: #aebaa6;
+
+  --color-ink: #14231d;
+  --color-ink-soft: #3d4f47;
+  --color-ink-faint: #586960;
+
+  --color-lamp: #f2a93b;
+  --color-lamp-soft: #fbe5ba;
+  --color-lamp-deep: #a86a05;
+  --color-leaf: #2a664c;
+  --color-leaf-soft: #dcebdf;
+  --color-chili: #b0301e;
+  --color-chili-soft: #f7e3de;
+
+  --radius-control: 0.75rem;
+  --radius-photo: 1.25rem;
+  --radius-panel: 1.75rem;
+
+  --shadow-float: 0 24px 48px -24px rgb(15 42 34 / 0.45);
+  --shadow-rest: 0 1px 0 rgb(15 42 34 / 0.04), 0 8px 24px -16px rgb(15 42 34 / 0.25);
+
+  /* A classic modular scale. Display sizes carry their own leading. */
+  --text-display: 4.5rem;
+  --text-display--line-height: 1.02;
+  --text-title: 3rem;
+  --text-title--line-height: 1.08;
+  --text-heading: 2.25rem;
+  --text-heading--line-height: 1.12;
+  --text-subheading: 1.5rem;
+  --text-subheading--line-height: 1.25;
+  --text-lead: 1.125rem;
+  --text-lead--line-height: 1.65;
+
+  --animate-rise: rise 0.5s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  --animate-pulse-soft: pulse-soft 1.6s ease-in-out infinite;
+
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(0.75rem);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  @keyframes pulse-soft {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.55;
+    }
+  }
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+    -webkit-text-size-adjust: 100%;
+    scroll-padding-top: 5rem;
+  }
+
+  body {
+    background-color: var(--color-paper);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size: 1rem;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+    font-weight: 400;
+    letter-spacing: -0.012em;
+    text-wrap: balance;
+  }
+
+  p {
+    text-wrap: pretty;
+  }
+
+  /* One focus treatment for every control. Dark surfaces switch the color. */
+  :focus-visible {
+    outline: 2px solid var(--color-leaf);
+    outline-offset: 2px;
+  }
+
+  .on-dark :focus-visible,
+  .on-dark:focus-visible {
+    outline-color: var(--color-lamp);
+  }
+
+  ::selection {
+    background-color: var(--color-lamp-soft);
+    color: var(--color-ink);
+  }
+
+  dialog {
+    margin: auto;
+  }
+
+  dialog::backdrop {
+    background-color: rgb(15 42 34 / 0.55);
+    backdrop-filter: blur(2px);
+  }
+}
+
+@layer components {
+  /* Scrim for text set on a photo. Dark at the foot, clear at the head. */
+  .photo-scrim {
+    background-image: linear-gradient(
+      to top,
+      rgb(9 24 19 / 0.92) 0%,
+      rgb(9 24 19 / 0.55) 38%,
+      rgb(9 24 19 / 0.08) 72%,
+      rgb(9 24 19 / 0) 100%
+    );
+  }
+
+  /*
+   * A recipe with no photo of its own shows its cuisine's stock photo. The
+   * green wash marks it as a cover, not a picture of this dish, and makes
+   * photos from different sources read as one set.
+   */
+  .cover-wash {
+    background-image: linear-gradient(160deg, rgb(15 42 34 / 0.2), rgb(15 42 34 / 0.62));
+    mix-blend-mode: multiply;
+  }
+
+  .glass {
+    background-color: rgb(14 32 26 / 0.5);
+    backdrop-filter: blur(14px) saturate(1.2);
+    border: 1px solid rgb(233 240 231 / 0.16);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
