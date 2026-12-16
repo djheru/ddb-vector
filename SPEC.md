@@ -13,10 +13,10 @@ Reference implementation (for domain model and endpoint shapes only — do not c
 DynamoDB vector search went **generally available on August 5, 2026**. It is newer than your training data. The following facts are verified against the current AWS documentation and working implementations. **Do not second-guess, rename, or "correct" these API names.** If TypeScript types for them are missing, the fix is to upgrade `@aws-sdk/client-dynamodb`, never to rename the call.
 
 1. **The feature is real and generally available** in all commercial AWS regions and GovCloud. It is a new index type on ordinary DynamoDB tables.
-2. **This project creates the vector index out-of-band.** When the project was built, CloudFormation had no `VectorIndexes` property on `AWS::DynamoDB::Table`, so the index is created via the `UpdateTable` API through a CDK custom resource (Section 6), not a post-deploy script. CloudFormation has a native `VectorIndexes` property since September 2026 (`CfnTable.vectorIndexes` from `aws-cdk-lib` 2.272.0); the move to it is a planned follow-up (see Section 18).
+2. **The table resource declares the vector index.** CloudFormation has a native `VectorIndexes` property on `AWS::DynamoDB::Table` since September 2026 (`CfnTable.vectorIndexes` from `aws-cdk-lib` 2.272.0; the L2 `Table` has no vector index API as of 2.279.0). CloudFormation starts the index build and does not wait for it, so a readiness-only custom resource holds the deployment until the index is `ACTIVE` (Section 6). Until 2026-12-15 a custom resource created the index out-of-band with `UpdateTable`; Section 20 records the move.
 3. **SDK floor:** vector search support landed in the AWS SDKs via the service model update of **August 4, 2026**. For JavaScript, `@aws-sdk/client-dynamodb` `^3.1105.0` or later is known to include `SearchVectorsCommand` and the `VectorIndexUpdates` parameter on `UpdateTableCommand`. Pin at least that version. **Every Lambda bundle must include the SDK** — never externalize `@aws-sdk/*` to the runtime-provided SDK, because the runtime copy may predate the feature.
 4. **Vectors are stored using the existing List type**: an attribute whose value is `{ L: [{ N: "0.123" }, { N: "-0.456" }, ...] }`. No new data type.
-5. **Creating the index** uses `UpdateTableCommand` with this exact shape (verified working):
+5. **Creating the index through the API** uses `UpdateTableCommand` with this exact shape (verified working). Since Section 20 this project declares the same configuration in CloudFormation instead, and `CreateTable` accepts the same `VectorIndexes` entries:
 
    ```ts
    {
@@ -72,7 +72,7 @@ DynamoDB vector search went **generally available on August 5, 2026**. It is new
 7. Sanitized error responses: never return `error.message` from a 500; log details server-side, return a generic message.
 8. Shared embedding module instead of three copies.
 9. Region and naming flow from one place; no duplicated hardcoded config across files.
-10. The deployment must not report success until the vector index is `ACTIVE` (the custom resource guarantees this structurally).
+10. The deployment must not report success until the vector index is `ACTIVE` (the readiness resource in the `VectorIndex` construct guarantees this structurally).
 11. The endpoint must not be anonymous: API key + usage plan with throttling.
 12. Log retention set explicitly on every function (no infinite-retention default).
 
@@ -87,10 +87,10 @@ recipe-catalog-cdk/
 │   ├── app-stage.ts                  # Stage wrapping the app stack; exposes outputs
 │   ├── recipe-catalog-stack.ts     # the application stack
 │   └── constructs/
-│       └── vector-index.ts           # VectorIndex construct (custom resource)
+│       └── vector-index.ts           # VectorIndex construct (native index + readiness gate)
 ├── custom-resources/
-│   └── vector-index-handler/
-│       ├── on-event.ts               # create / update / delete
+│   └── vector-index-ready/
+│       ├── on-event.ts               # physical id only; owns nothing
 │       └── is-complete.ts            # readiness polling
 ├── functions/
 │   ├── shared/
@@ -171,7 +171,7 @@ recipe-catalog-cdk/
   ```
 
 - `esbuild` must be a devDependency so `NodejsFunction` uses local bundling everywhere, including inside CodeBuild — Docker-fallback bundling would require privileged mode in the pipeline and must never be triggered.
-- Environment variables (only what each function needs): `TABLE_NAME`, `EMBEDDING_MODEL_ID` (default `amazon.titan-embed-text-v2:0`, a stack prop), `VECTOR_INDEX_NAME` (`RecipeEmbeddingIndexV2`), `SIMILARITY_THRESHOLD` (search only, default `"0.15"`; calibrated to Titan Text Embeddings V2, whose cross-vocabulary paraphrase matches measure only ~0.21-0.26 cosine similarity).
+- Environment variables (only what each function needs): `TABLE_NAME`, `EMBEDDING_MODEL_ID` (default `amazon.titan-embed-text-v2:0`, a stack prop), `VECTOR_INDEX_NAME` (`RecipeEmbeddingIndexV3`), `SIMILARITY_THRESHOLD` (search only, default `"0.15"`; calibrated to Titan Text Embeddings V2, whose cross-vocabulary paraphrase matches measure only ~0.21-0.26 cosine similarity).
 - `logGroup` per function with the stage-appropriate retention from the table in Section 5.
 
 ### 5.3 IAM — exact grants, nothing broader
@@ -185,37 +185,46 @@ Prefer explicit `PolicyStatement`s over the broad `grant*` bundles so the policy
 | update-recipe                | `dynamodb:PutItem` (table ARN)                                     | `bedrock:InvokeModel` |
 | delete-recipe                | `dynamodb:DeleteItem` (table ARN)                                  | —                     |
 | search-recipes               | `dynamodb:SearchVectors` (table ARN **and** `${tableArn}/index/*`) | `bedrock:InvokeModel` |
-| vector-index custom resource | `dynamodb:UpdateTable`, `dynamodb:DescribeTable` (table ARN)       | —                     |
+| vector-index readiness check | `dynamodb:DescribeTable` (table ARN)                               | —                     |
 
 Bedrock resource ARN (note the empty account field — foundation models are account-less):
 `arn:${partition}:bedrock:${region}::foundation-model/${modelId}`
 
 A CDK assertions test must lock this in (Section 11).
 
-## 6. The `VectorIndex` construct (custom resource)
+## 6. The `VectorIndex` construct (native index and readiness gate)
 
-This is the piece that replaces the reference project's post-deploy script, and it must be a first-class part of the stack so that a deployment does not complete until the index is queryable.
+This construct replaces the reference project's post-deploy script. It must be a first-class part of the stack so that a deployment does not complete until the index is queryable. Section 20 records the move from the earlier custom resource, which created the index with `UpdateTable`.
 
-- Implement with the **custom resource Provider framework** (`custom_resources.Provider`) using two `NodejsFunction` handlers, both bundled with `@aws-sdk/client-dynamodb` pinned `>= 3.1105.0` (same bundling rules as Section 5.2 — the whole point is controlling the SDK version).
+- The construct declares the index on the table's L1 resource. It appends one entry to `CfnTable.vectorIndexes` and adds each inline filter attribute to the table's `AttributeDefinitions`. The L2 `Table` has no vector index API.
+- Construct props: `table: Table` (a table that this app defines), `indexName`, `vectorAttributeName`, `dimensions`, `distanceFunction`, `inlineFilterAttributes: { name: string; type: "S" | "N" }[]`, `projectionType`, `logRetention`, `logRemovalPolicy`.
+- CloudFormation starts the index build and continues. It does not wait for the index. The construct therefore has a readiness resource (`Custom::VectorIndexReady`, properties `TableName` and `IndexName`). It uses the **custom resource Provider framework** (`custom_resources.Provider`) with two `NodejsFunction` handlers. The bundling rules are the same as Section 5.2.
 - Provider settings: `queryInterval: Duration.seconds(15)`, `totalTimeout: Duration.minutes(30)` (backfill on a pre-populated table can take a while; on a fresh table it is fast).
-- Construct props: `table: ITable`, `indexName`, `vectorAttributeName`, `dimensions`, `distanceFunction`, `inlineFilterAttributes: { name: string; type: "S" | "N" }[]`, `projectionType`.
-- The custom resource's properties must include every config value so CloudFormation detects changes.
-- **PhysicalResourceId = the index name.** This gives correct replacement semantics for free.
+- The readiness resource owns nothing. The table resource creates and deletes the index. The readiness check has `dynamodb:DescribeTable` on the table ARN and no other DynamoDB action.
+- The construct acknowledges validation rule `CloudFormation-Validate::E3039` on the table resource. The rule counts key schemas only, so it reports the filter attributes as unused definitions. DynamoDB requires them.
 
 ### 6.1 `on-event.ts` behavior
 
-- **Create:** call `UpdateTable` with the exact shape from ground truth 5, built from the props. If the call fails because the index already exists with the same name (retry after partial failure), treat as success. Return `{ PhysicalResourceId: indexName }`.
-- **Update:** if `indexName` is unchanged but any other property changed, **throw** with the message: `"Vector index configuration is immutable (dimensions, distance function, projection, filters). Change indexName to force replacement."` If `indexName` changed, run Create for the new name; CloudFormation will subsequently send Delete for the old physical id, which removes the old index. If nothing material changed, no-op.
-- **Delete:** call `UpdateTable` with `VectorIndexUpdates: [{ Delete: { IndexName } }]`. Swallow `ResourceNotFoundException` and any table-not-found error so stack teardown never wedges.
+- **Create/Update:** return `{ PhysicalResourceId: "<TableName>/<IndexName>" }`. No AWS call.
+- **Delete:** return the physical id from the event. No AWS call.
 
 ### 6.2 `is-complete.ts` behavior
 
-- **Create/Update:** `DescribeTable`; complete when the index appears in the table's vector index list with `IndexStatus === "ACTIVE"` and no backfill in progress. The SDK's `TableDescription` type may lag the wire format — read the vector index list defensively (cast if needed) but do not guess field names beyond `IndexName` / `IndexStatus`; log the raw describe output on the first poll so mismatches are diagnosable.
-- **Delete:** complete when the index is absent from the description or the table itself is gone.
+- **Create/Update:** `DescribeTable`; complete when the entry for `IndexName` in `Table.VectorIndexes` has `IndexStatus === "ACTIVE"` and `Backfilling` is not `true`. An index that the table does not list is not complete.
+- **Delete:** complete at once. No AWS call.
 
 ### 6.3 Wiring
 
-`new VectorIndex(this, "RecipeEmbeddingIndex", { table, indexName: "RecipeEmbeddingIndexV2", vectorAttributeName: "embedding", dimensions: 1024, distanceFunction: "COSINE", inlineFilterAttributes: [{ name: "cuisine", type: "S" }, { name: "prepTimeMinutes", type: "N" }, { name: "cookTimeMinutes", type: "N" }, { name: "servings", type: "N" }], projectionType: "ALL" })`. The search function's event source (the API) does not need an explicit `dependsOn`, but add `node.addDependency` from the API deployment to the `VectorIndex` construct anyway so a fresh stack cannot serve traffic before the index exists. The search function and the AppSync function each call `node.addDependency(vectorIndex)`, so an index rename switches them to the new index name only after the new index is `ACTIVE`.
+`new VectorIndex(this, "RecipeVectorIndex", { table, indexName: "RecipeEmbeddingIndexV3", vectorAttributeName: "embedding", dimensions: 1024, distanceFunction: "COSINE", inlineFilterAttributes: [{ name: "cuisine", type: "S" }, { name: "prepTimeMinutes", type: "N" }, { name: "cookTimeMinutes", type: "N" }, { name: "servings", type: "N" }], projectionType: "ALL" })`. Add `node.addDependency` from the API deployment to the `VectorIndex` construct, so a fresh stack cannot serve traffic before the index is ready. The search function and the AppSync function each call `node.addDependency(vectorIndex)`, so CloudFormation switches them to a new index name only after the new index is `ACTIVE`.
+
+### 6.4 Index replacement
+
+Index configuration is immutable. CloudFormation creates or deletes one index per stack operation, and a global secondary index counts as an index. A replacement therefore needs two deployments:
+
+1. Add a second `VectorIndex` construct with a new construct ID and a new index name. Point `VECTOR_INDEX_NAME` and each `addDependency` call at the new construct. Deploy. The readiness resource of the new construct holds the function updates until the new index is `ACTIVE`.
+2. Remove the old `VectorIndex` construct. Deploy. CloudFormation deletes the old index.
+
+Promote the first deployment to Prod before the second one reaches the Prod approval. A Prod update that takes both steps at once is a stack operation with one index create and one index delete, which CloudFormation does not support.
 
 ## 7. HTTP interface
 
@@ -372,7 +381,7 @@ The collection is also runnable headlessly with `npx @usebruno/cli run bruno --e
 ## 11. Tests
 
 - **Unit (vitest + `aws-sdk-client-mock`):** score conversion math (distance 0.15 → similarity 0.85), threshold filtering, topK clamping, `ConditionalCheckFailedException` → 404 in update and delete, 500 bodies never contain internal messages, `buildEmbeddingText` output has no prep/cook sentence, search sends `SearchConditionExpression` only when the request has a filter (Section 18 lists the filters), search projects exactly the stored attributes of a result and logs `vectorSearchRequestBytes` (Section 19).
-- **CDK assertions (`aws-cdk-lib/assertions`):** table is `PAY_PER_REQUEST`; the search function's policy contains `dynamodb:SearchVectors` and does **not** contain `dynamodb:*` or any `dynamodb:Put*`/`Delete*`; every function's policy is limited to its table ARN; log retention is set on all log groups; the custom resource exists and its properties carry dimensions/distance/index name. Run these against a synthesized `AppStage`, not the pipeline stack.
+- **CDK assertions (`aws-cdk-lib/assertions`):** table is `PAY_PER_REQUEST`; the search function's policy contains `dynamodb:SearchVectors` and does **not** contain `dynamodb:*` or any `dynamodb:Put*`/`Delete*`; every function's policy is limited to its table ARN; log retention is set on all log groups; the table declares the vector index with dimensions/distance/index name; the readiness resource exists for the same table and index; no policy contains `dynamodb:UpdateTable`. Run these against a synthesized `AppStage`, not the pipeline stack.
 - Do not attempt to unit test the live vector index; that is what `smoke.ts` is for.
 
 ## 12. Delivery pipeline (CDK Pipelines — no GitHub Actions)
@@ -399,7 +408,7 @@ A `CodeBuildStep` (not a plain `ShellStep` — it needs an IAM statement), wired
 2. `npm ci && npx tsx scripts/smoke.ts` (smoke reads `API_URL` and `API_KEY` from env).
 3. Install a **pinned** Schemathesis version with pip and run it against `$API_URL` using `openapi/openapi.yaml`, passing the header `x-api-key: $API_KEY`. Schemathesis changed CLI flags between major versions — match the flags to the pinned version's documentation rather than assuming.
 
-Because the `VectorIndex` custom resource blocks the Dev deployment until the index is `ACTIVE`, this step needs **no waits, sleeps, or readiness polling** — add a comment in the step saying exactly that so nobody reintroduces one.
+Because the readiness resource in the `VectorIndex` construct blocks the Dev deployment until the index is `ACTIVE`, this step needs **no waits, sleeps, or readiness polling** — add a comment in the step saying exactly that so nobody reintroduces one.
 
 ### 12.4 Environments summary
 
@@ -424,7 +433,7 @@ Document in the README: `npx cdk bootstrap aws://<account>/<region>` (modern boo
 
 ## 14. README requirements
 
-Cover: prerequisites (Node 24, CDK bootstrap, Bedrock model access enabled for Titan Text Embeddings V2 in the target region, the one-time CodeStar GitHub connection); the on-demand-capacity and CloudFormation-gap facts from Section 2 in two sentences; the pipeline model (push to `main` → tests → Dev → validation → manual approval → Prod) and the first-deploy steps from 12.5; sandbox stage usage; how to fetch the API key; Bruno setup (open the `bruno/` folder, pick the Dev environment, paste `baseUrl`, enter `apiKey` as the secret var, run the collection top to bottom); the score semantics (`similarity` = 1 − cosine distance, higher is better); the immutability rule for the index and how to force replacement (rename); and a cost note: every create/update/search invokes Bedrock; vector writes, storage, and searches are metered by DynamoDB separately from standard table usage; and the pipeline itself accrues CodePipeline/CodeBuild charges.
+Cover: prerequisites (Node 24, CDK bootstrap, Bedrock model access enabled for Titan Text Embeddings V2 in the target region, the one-time CodeStar GitHub connection); the on-demand-capacity fact and the CloudFormation readiness fact from Section 2 in two sentences; the pipeline model (push to `main` → tests → Dev → validation → manual approval → Prod) and the first-deploy steps from 12.5; sandbox stage usage; how to fetch the API key; Bruno setup (open the `bruno/` folder, pick the Dev environment, paste `baseUrl`, enter `apiKey` as the secret var, run the collection top to bottom); the score semantics (`similarity` = 1 − cosine distance, higher is better); the immutability rule for the index and how to replace an index (two deployments, Section 6.4); and a cost note: every create/update/search invokes Bedrock; vector writes, storage, and searches are metered by DynamoDB separately from standard table usage; and the pipeline itself accrues CodePipeline/CodeBuild charges.
 
 ## 15. Non-goals
 
@@ -490,7 +499,7 @@ Index: the three Number filters need three more inline filter attributes, and in
 
 Rollback: `on-event.ts` treats "index already exists" as success. A rollback to the old name is a no-op, and CloudFormation then deletes the new index.
 
-Follow-up (not part of this change): move the index from the custom resource to the CloudFormation-native `VectorIndexes` property. It needs `aws-cdk-lib` 2.272.0 or later and its own design.
+Follow-up (not part of this change): move the index from the custom resource to the CloudFormation-native `VectorIndexes` property. It needs `aws-cdk-lib` 2.272.0 or later and its own design. Done on 2026-12-15; see Section 20.
 
 ## 19. Addendum: search projection and consumed capacity (2026-12-15)
 
@@ -506,3 +515,33 @@ Measured on the Dev index on 2026-12-15 (14 items, `TopK` 100):
 - The projection does not change `VectorSearchRequestBytes`: 21733 with the projection and 21733 without it. The projection makes the response smaller only.
 - A filter lowers the value: 17278 for a filter that matched 4 items.
 - `TOTAL` and `INDEXES` return the same `ConsumedCapacity` shape.
+
+## 20. Addendum: native vector index (2026-12-15)
+
+The table resource now declares the vector index with the CloudFormation `VectorIndexes` property. The custom resource that created the index with `UpdateTable` is removed. Sections 2, 5, 6, 11, and 12 describe the current design. `aws-cdk-lib` is 2.279.0 and `aws-cdk` is 2.1151.0.
+
+Facts that drive the design:
+
+- CloudFormation does not wait for an index to become active. The CloudFormation reference states this for global secondary indexes. The readiness resource makes the deployment correct in both cases: if CloudFormation does wait, the readiness check is complete at its first poll.
+- `SearchVectors` returns `ValidationException` while an index backfills (API reference, `VectorIndexDescription.Backfilling`).
+- In one stack operation, CloudFormation creates or deletes one index. A global secondary index counts as an index.
+- The sub-properties of a `VectorIndexes` entry do not support updates.
+- If a stack operation rolls back, CloudFormation might not delete an index that it added. Delete that index manually.
+
+Decision: the table resource owns the index, and a readiness-only custom resource keeps the rule that a deployment does not report success before the index is `ACTIVE`. Two alternatives were rejected:
+
+- The native property with no readiness resource. CloudFormation would update the search functions while the new index builds, and search would fail for the build time (about 8.5 minutes on these tables). `ValidateDev` would also need readiness polling, which Section 12.3 forbids.
+- Adoption of `RecipeEmbeddingIndexV2` under the same name. CloudFormation would try to create an index that exists. The removal of the old custom resource would also delete the adopted index.
+
+Migration, as one stack operation in each environment:
+
+1. CloudFormation updates the table: four more attribute definitions and the new index `RecipeEmbeddingIndexV3`. `RecipeEmbeddingIndexV2` stays in service.
+2. The readiness resource waits until `RecipeEmbeddingIndexV3` is `ACTIVE` with no backfill.
+3. CloudFormation updates the search function and the AppSync function to the new index name, then the API Gateway deployment and the AppSync schema.
+4. In the cleanup phase, CloudFormation deletes the old custom resource. Its handler, which is the code of the previous deployment, deletes `RecipeEmbeddingIndexV2`.
+
+The construct ID changed from `"RecipeEmbeddingIndex"` to `"RecipeVectorIndex"`. A reused ID would give the readiness resource the logical ID of the old custom resource. CloudFormation would then update the old resource in place and send no Delete, and `RecipeEmbeddingIndexV2` would stay on the table.
+
+Trade-off: an index replacement now needs two deployments (Section 6.4). The earlier custom resource needed one.
+
+Not verified: a new stack that creates the table with a global secondary index and a vector index in the same operation. `CreateTable` accepts both parameters, but no new environment was deployed after this change.

@@ -1,8 +1,8 @@
 /**
  * End-to-end sanity checks against a deployed environment. Runs in the
- * pipeline's ValidateDev step; the VectorIndex custom resource has already
- * blocked the deployment until the index was ACTIVE, so there are no waits,
- * sleeps, or readiness retries here by design.
+ * pipeline's ValidateDev step; the readiness resource in the VectorIndex
+ * construct has already blocked the deployment until the index was ACTIVE, so
+ * there are no waits, sleeps, or readiness retries here by design.
  *
  * Usage: API_URL=https://... API_KEY=... GRAPHQL_URL=https://... \
  *        GRAPHQL_API_KEY=... npx tsx scripts/smoke.ts

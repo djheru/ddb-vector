@@ -10,11 +10,10 @@ with the defects from its technical review corrected.
 ## Two facts worth knowing up front
 
 DynamoDB vector indexes require **on-demand capacity mode** (`PAY_PER_REQUEST`);
-they are not supported on provisioned tables. This project creates the index
-**out-of-band** via `UpdateTable` through a CDK custom resource that also blocks
-the deployment until the index is `ACTIVE`. CloudFormation had no
-`VectorIndexes` support when the project was built. It has a native property
-since September 2026; the move to it is a planned follow-up.
+they are not supported on provisioned tables. The table resource declares the
+index with the CloudFormation `VectorIndexes` property. CloudFormation starts
+the index build and does not wait for it, so a small readiness-only custom
+resource blocks the deployment until the index is `ACTIVE`.
 
 ## Prerequisites
 
@@ -46,8 +45,8 @@ Synth (npm ci, npm test, cdk synth)  ->  Dev deploy  ->  ValidateDev  ->  manual
 ```
 
 - Unit tests and CDK assertions gate synthesis; a failing test deploys nothing.
-- The `VectorIndex` custom resource keeps the Dev deployment "in progress"
-  until the index is queryable, so `ValidateDev` (smoke test + Schemathesis
+- The readiness resource in the `VectorIndex` construct keeps the Dev
+  deployment "in progress" until the index is queryable, so `ValidateDev` (smoke test + Schemathesis
   contract fuzzing) starts with zero waits or polling.
 - The pipeline is self-mutating: changes to `lib/pipeline-stack.ts` take effect
   on the next push, before any stage deploys.
@@ -207,17 +206,28 @@ mid-walk.
 ## Vector index immutability
 
 A vector index's configuration (dimensions, distance function, projection,
-inline filter attributes) is **immutable** after creation. Changing any of
-these in `VectorIndex` props without renaming fails the deployment with an
-explicit error. To force a replacement, change `indexName`: the new index is
-created first and CloudFormation then deletes the old one.
+inline filter attributes) is **immutable** after creation. CloudFormation also
+creates or deletes only **one index per stack operation**, and a global
+secondary index counts as an index. Do not edit or rename the index in place.
 
-The current index is `RecipeEmbeddingIndexV2`. It replaced
-`RecipeEmbeddingIndex` to add the `prepTimeMinutes`, `cookTimeMinutes`, and
-`servings` filter attributes. The search function and the AppSync function
-both depend on the index resource. During a replacement, CloudFormation
-therefore switches them to the new index name only after the new index is
-`ACTIVE`, and search stays available.
+To replace the index, use two deployments:
+
+1. Add a second `VectorIndex` construct in `lib/recipe-catalog-stack.ts` with a
+   new construct ID and a new index name. Point `VECTOR_INDEX_NAME` and each
+   `addDependency(vectorIndex)` call at the new construct. Push. The readiness
+   resource of the new construct holds the function updates until the new
+   index is `ACTIVE`, so search stays available.
+2. Remove the old `VectorIndex` construct. Push. CloudFormation deletes the
+   old index.
+
+Promote the first deployment to Prod before the second one reaches the Prod
+approval. A Prod update that takes both steps at once is not supported by
+CloudFormation.
+
+The current index is `RecipeEmbeddingIndexV3`. `SPEC.md` Section 20 records
+the move from the earlier custom resource to the native property. If a
+deployment that adds an index rolls back, CloudFormation might leave the new
+index on the table; delete it manually in that case.
 
 ## Scale note (single-tenant by design)
 
@@ -245,8 +255,8 @@ that a result returns; this makes the response smaller, but it does not lower
 | `bin/app.ts`                             | CDK entry: pipeline stack + optional sandbox stage        |
 | `lib/pipeline-stack.ts`                  | CDK Pipelines definition (Synth, Dev, ValidateDev, Prod)  |
 | `lib/recipe-catalog-stack.ts`            | Table, functions, IAM, API, key/usage plan, vector index  |
-| `lib/constructs/vector-index.ts`         | Custom-resource construct wrapping UpdateTable            |
-| `custom-resources/vector-index-handler/` | on-event (create/update/delete) + is-complete (readiness) |
+| `lib/constructs/vector-index.ts`         | Native vector index declaration + readiness gate          |
+| `custom-resources/vector-index-ready/`   | Readiness check: on-event (id only) + is-complete (poll)  |
 | `functions/`                             | The five handlers plus shared embedding/http/type modules |
 | `openapi/openapi.yaml`                   | Single source of truth for the HTTP contract              |
 | `bruno/`                                 | Manual test collection                                    |

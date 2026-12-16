@@ -234,47 +234,116 @@ describe("log retention", () => {
   });
 });
 
-describe("vector index custom resource", () => {
-  it("exists with the full immutable configuration in its properties", () => {
-    const resources = dev.template.findResources("Custom::DynamoDBVectorIndex");
-    expect(Object.keys(resources)).toHaveLength(1);
-    dev.template.hasResourceProperties("Custom::DynamoDBVectorIndex", {
-      IndexName: "RecipeEmbeddingIndexV2",
-      VectorAttributeName: "embedding",
-      Dimensions: 1024,
-      DistanceFunction: "COSINE",
-      InlineFilterAttributes: [
-        { name: "cuisine", type: "S" },
-        { name: "prepTimeMinutes", type: "N" },
-        { name: "cookTimeMinutes", type: "N" },
-        { name: "servings", type: "N" },
+interface TableResource {
+  Properties?: {
+    AttributeDefinitions?: { AttributeName: string; AttributeType: string }[];
+    VectorIndexes?: { IndexName: string }[];
+  };
+}
+
+const VECTOR_INDEX_NAME = "RecipeEmbeddingIndexV3";
+
+describe("native vector index", () => {
+  const tables = dev.template.findResources("AWS::DynamoDB::Table") as Record<
+    string,
+    TableResource
+  >;
+  const searchCapableFunctions = (): FunctionResource[] =>
+    Object.values(
+      dev.template.findResources("AWS::Lambda::Function") as Record<string, FunctionResource>,
+    ).filter((fn) => "VECTOR_INDEX_NAME" in (fn.Properties?.Environment?.Variables ?? {}));
+
+  it("keeps the table's logical id, so CloudFormation does not replace the table", () => {
+    expect(Object.keys(tables)).toEqual(["RecipesTable058A1F33"]);
+  });
+
+  // Index configuration is immutable, and CloudFormation creates or deletes
+  // one index per stack operation. Do not edit or rename this index in place.
+  // README "Vector index immutability" gives the two-deployment procedure.
+  it("declares the index on the table with its full immutable configuration", () => {
+    dev.template.hasResourceProperties("AWS::DynamoDB::Table", {
+      VectorIndexes: [
+        {
+          IndexName: VECTOR_INDEX_NAME,
+          VectorAttribute: { AttributeName: "embedding" },
+          Dimensions: 1024,
+          DistanceFunction: "COSINE",
+          Projection: { ProjectionType: "ALL" },
+          SearchSchema: [
+            { AttributeName: "cuisine", SearchSchemaElementType: "INLINE_FILTER" },
+            { AttributeName: "prepTimeMinutes", SearchSchemaElementType: "INLINE_FILTER" },
+            { AttributeName: "cookTimeMinutes", SearchSchemaElementType: "INLINE_FILTER" },
+            { AttributeName: "servings", SearchSchemaElementType: "INLINE_FILTER" },
+          ],
+        },
       ],
-      ProjectionType: "ALL",
-      TableName: { Ref: Match.stringLikeRegexp("RecipesTable") },
     });
   });
 
-  it("keeps its logical id, so a rename updates the same resource", () => {
-    const ids = Object.keys(dev.template.findResources("Custom::DynamoDBVectorIndex"));
-    expect(ids).toEqual(["RecipeEmbeddingIndex89F22076"]);
+  it("declares each search schema attribute once, next to the key attributes", () => {
+    const definitions = Object.values(tables)[0]?.Properties?.AttributeDefinitions ?? [];
+    const byName = (a: { AttributeName: string }, b: { AttributeName: string }): number =>
+      a.AttributeName.localeCompare(b.AttributeName);
+    expect([...definitions].sort(byName)).toEqual(
+      [
+        { AttributeName: "recipeId", AttributeType: "S" },
+        { AttributeName: "entityType", AttributeType: "S" },
+        { AttributeName: "name", AttributeType: "S" },
+        { AttributeName: "cuisine", AttributeType: "S" },
+        { AttributeName: "prepTimeMinutes", AttributeType: "N" },
+        { AttributeName: "cookTimeMinutes", AttributeType: "N" },
+        { AttributeName: "servings", AttributeType: "N" },
+      ].sort(byName),
+    );
   });
 
-  it("makes both search-capable functions wait for the vector index", () => {
-    const [customResourceId] = Object.keys(
-      dev.template.findResources("Custom::DynamoDBVectorIndex"),
-    );
-    const functions = dev.template.findResources("AWS::Lambda::Function") as Record<
-      string,
-      FunctionResource
-    >;
-    const searchCapable = Object.values(functions).filter(
-      (fn) => "VECTOR_INDEX_NAME" in (fn.Properties?.Environment?.Variables ?? {}),
-    );
-
-    expect(searchCapable).toHaveLength(2);
-    for (const fn of searchCapable) {
-      expect(fn.DependsOn).toContain(customResourceId);
+  it("points both search-capable functions at the index that the table declares", () => {
+    const functions = searchCapableFunctions();
+    expect(functions).toHaveLength(2);
+    for (const fn of functions) {
+      expect(fn.Properties?.Environment?.Variables?.VECTOR_INDEX_NAME).toBe(VECTOR_INDEX_NAME);
     }
+  });
+
+  it("has no custom resource that changes the table", () => {
+    dev.template.resourceCountIs("Custom::DynamoDBVectorIndex", 0);
+    const policies = dev.template.findResources("AWS::IAM::Policy") as Record<
+      string,
+      PolicyResource
+    >;
+    const actions = Object.values(policies)
+      .flatMap((policy) => policy.Properties?.PolicyDocument?.Statement ?? [])
+      .flatMap((statement) => statement.Action);
+    expect(actions).not.toContain("dynamodb:UpdateTable");
+  });
+
+  it("gates the deployment on a readiness resource for the same table and index", () => {
+    dev.template.resourceCountIs("Custom::VectorIndexReady", 1);
+    dev.template.hasResourceProperties("Custom::VectorIndexReady", {
+      TableName: { Ref: "RecipesTable058A1F33" },
+      IndexName: VECTOR_INDEX_NAME,
+    });
+  });
+
+  it("makes both search-capable functions wait for the readiness resource", () => {
+    const [readinessId] = Object.keys(dev.template.findResources("Custom::VectorIndexReady"));
+    expect(readinessId).toBeDefined();
+    for (const fn of searchCapableFunctions()) {
+      expect(fn.DependsOn).toContain(readinessId);
+    }
+  });
+
+  it("lets the readiness check only describe the table", () => {
+    const policies = dev.template.findResources("AWS::IAM::Policy") as Record<
+      string,
+      PolicyResource
+    >;
+    const dynamoActions = Object.entries(policies)
+      .filter(([logicalId]) => logicalId.startsWith("RecipeVectorIndex"))
+      .flatMap(([, policy]) => policy.Properties?.PolicyDocument?.Statement ?? [])
+      .flatMap((statement) => statement.Action)
+      .filter((action) => action.startsWith("dynamodb:"));
+    expect(dynamoActions).toEqual(["dynamodb:DescribeTable"]);
   });
 });
 
@@ -375,8 +444,17 @@ describe("list GSI and list function", () => {
         }),
       ]),
     });
-    const tables = dev.template.findResources("AWS::DynamoDB::Table");
-    expect(JSON.stringify(tables)).not.toContain('"embedding"');
+    // The vector index names `embedding` on the same table resource, so this
+    // check reads the secondary indexes only.
+    const tables = dev.template.findResources("AWS::DynamoDB::Table") as Record<
+      string,
+      { Properties?: { GlobalSecondaryIndexes?: unknown[] } }
+    >;
+    const secondaryIndexes = Object.values(tables).flatMap(
+      (table) => table.Properties?.GlobalSecondaryIndexes ?? [],
+    );
+    expect(secondaryIndexes).toHaveLength(1);
+    expect(JSON.stringify(secondaryIndexes)).not.toContain('"embedding"');
   });
 
   it("grants the list function exactly dynamodb:Query on the list index", () => {
@@ -405,7 +483,7 @@ describe("lambda runtime settings", () => {
       Architectures: ["arm64"],
       Environment: {
         Variables: Match.objectLike({
-          VECTOR_INDEX_NAME: "RecipeEmbeddingIndexV2",
+          VECTOR_INDEX_NAME,
           SIMILARITY_THRESHOLD: "0.15",
         }),
       },

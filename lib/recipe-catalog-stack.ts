@@ -35,7 +35,7 @@ export interface RecipecatalogStackProps extends StackProps {
 
 export const DEFAULT_EMBEDDING_MODEL_ID = "amazon.titan-embed-text-v2:0";
 
-const VECTOR_INDEX_NAME = "RecipeEmbeddingIndexV2";
+const VECTOR_INDEX_NAME = "RecipeEmbeddingIndexV3";
 const VECTOR_ATTRIBUTE_NAME = "embedding";
 const LIST_INDEX_NAME = "RecipeListIndex";
 // Everything a list item needs except the embedding, which stays out of the
@@ -221,7 +221,9 @@ export class RecipecatalogStack extends Stack {
       [`${table.tableArn}/index/${LIST_INDEX_NAME}`],
     );
 
-    const vectorIndex = new VectorIndex(this, "RecipeEmbeddingIndex", {
+    // The table resource declares the index (CloudFormation `VectorIndexes`).
+    // The construct also holds the deployment until the index is ready.
+    const vectorIndex = new VectorIndex(this, "RecipeVectorIndex", {
       table,
       indexName: VECTOR_INDEX_NAME,
       vectorAttributeName: VECTOR_ATTRIBUTE_NAME,
@@ -237,11 +239,12 @@ export class RecipecatalogStack extends Stack {
       logRetention,
       logRemovalPolicy: removalPolicy,
     });
-    // On an index rename, CloudFormation must switch VECTOR_INDEX_NAME only
-    // after the new index is ACTIVE. The name is a plain string, so the
-    // functions have no implicit dependency on the index resource. Without this
-    // explicit one, CloudFormation can update a function while the new index
-    // still backfills, and SearchVectors fails until the backfill ends.
+    // CloudFormation must switch VECTOR_INDEX_NAME only after the new index
+    // is ACTIVE. CloudFormation does not wait for a vector index, and the
+    // name is a plain string, so the functions have no implicit dependency on
+    // index readiness. Without this explicit dependency, CloudFormation can
+    // update a function while the new index still backfills, and
+    // SearchVectors fails until the backfill ends.
     searchRecipesFunction.node.addDependency(vectorIndex);
 
     const openApiPath = fileURLToPath(

@@ -83,9 +83,9 @@ export class PipelineStack extends Stack {
         GRAPHQL_API_ID: dev.graphqlApiId,
       },
       commands: [
-        // The VectorIndex custom resource blocks the Dev deployment until the
-        // vector index is ACTIVE, so this step needs no index-readiness
-        // polling. Do not add any.
+        // The readiness resource in the VectorIndex construct blocks the Dev
+        // deployment until the vector index is ACTIVE, so this step needs no
+        // index-readiness polling. Do not add any.
         'export API_KEY=$(aws apigateway get-api-key --api-key "$API_KEY_ID" --include-value --query value --output text)',
         // The AppSync api key id IS the key value (the da2-... string).
         'export GRAPHQL_API_KEY=$(aws appsync list-api-keys --api-id "$GRAPHQL_API_ID" --query "apiKeys[0].id" --output text)',
