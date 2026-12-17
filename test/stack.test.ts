@@ -682,42 +682,49 @@ describe("API", () => {
 });
 
 describe("API custom domain", () => {
-  it("serves the dev API at api.recipes-dev.philipdamra.dev over TLS 1.2", () => {
+  it("serves the dev API at api.dev.previa.food over TLS 1.2", () => {
     dev.template.hasResourceProperties("AWS::ApiGateway::DomainName", {
-      DomainName: "api.recipes-dev.philipdamra.dev",
+      DomainName: "api.dev.previa.food",
       EndpointConfiguration: { Types: ["REGIONAL"] },
       SecurityPolicy: "TLS_1_2",
     });
     dev.template.resourceCountIs("AWS::ApiGateway::BasePathMapping", 1);
   });
 
-  it("serves the prod API at api.recipes.philipdamra.dev", () => {
+  it("serves the prod API at api.previa.food", () => {
     prod.template.hasResourceProperties("AWS::ApiGateway::DomainName", {
-      DomainName: "api.recipes.philipdamra.dev",
+      DomainName: "api.previa.food",
     });
   });
 
-  it("validates the certificate through the hosted zone of the stage", () => {
+  // Dev and Prod share one hosted zone: the dev names are one label deeper.
+  it("validates the certificate of each stage through the one hosted zone", () => {
     dev.template.hasResourceProperties("AWS::CertificateManager::Certificate", {
-      DomainName: "api.recipes-dev.philipdamra.dev",
+      DomainName: "api.dev.previa.food",
       ValidationMethod: "DNS",
       DomainValidationOptions: [
-        { DomainName: "api.recipes-dev.philipdamra.dev", HostedZoneId: "Z02980511A0SGU6C60MTY" },
+        { DomainName: "api.dev.previa.food", HostedZoneId: "Z086519623EFKGNDNS83D" },
       ],
     });
     prod.template.hasResourceProperties("AWS::CertificateManager::Certificate", {
+      DomainName: "api.previa.food",
       DomainValidationOptions: [
-        { DomainName: "api.recipes.philipdamra.dev", HostedZoneId: "Z079114226XLB6GXAEAO5" },
+        { DomainName: "api.previa.food", HostedZoneId: "Z086519623EFKGNDNS83D" },
       ],
     });
   });
 
   it("points an alias record in the hosted zone at the API domain", () => {
     dev.template.hasResourceProperties("AWS::Route53::RecordSet", {
-      Name: "api.recipes-dev.philipdamra.dev.",
+      Name: "api.dev.previa.food.",
       Type: "A",
-      HostedZoneId: "Z02980511A0SGU6C60MTY",
+      HostedZoneId: "Z086519623EFKGNDNS83D",
       AliasTarget: Match.anyValue(),
+    });
+    prod.template.hasResourceProperties("AWS::Route53::RecordSet", {
+      Name: "api.previa.food.",
+      Type: "A",
+      HostedZoneId: "Z086519623EFKGNDNS83D",
     });
   });
 
@@ -744,6 +751,16 @@ describe("user pool", () => {
         },
       },
       Schema: Match.arrayWith([Match.objectLike({ Name: "name", Required: true, Mutable: true })]),
+    });
+  });
+
+  it("names the site in the email that carries the sign-up code", () => {
+    dev.template.hasResourceProperties("AWS::Cognito::UserPool", {
+      VerificationMessageTemplate: {
+        DefaultEmailOption: "CONFIRM_WITH_CODE",
+        EmailSubject: "Your Previa verification code",
+        EmailMessage: "Your Previa verification code is {####}",
+      },
     });
   });
 
@@ -937,8 +954,8 @@ describe("stage naming", () => {
 describe("stack outputs", () => {
   it("exposes the API URLs: the stage URL and the custom domain URL", () => {
     dev.template.hasOutput("ApiUrl", {});
-    dev.template.hasOutput("ApiBaseUrl", { Value: "https://api.recipes-dev.philipdamra.dev/" });
-    prod.template.hasOutput("ApiBaseUrl", { Value: "https://api.recipes.philipdamra.dev/" });
+    dev.template.hasOutput("ApiBaseUrl", { Value: "https://api.dev.previa.food/" });
+    prod.template.hasOutput("ApiBaseUrl", { Value: "https://api.previa.food/" });
   });
 
   it("falls back to the stage URL as the base URL of a sandbox", () => {

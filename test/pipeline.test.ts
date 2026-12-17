@@ -236,17 +236,17 @@ describe("pipeline stack", () => {
   it("gives Dev and Prod their own site domains", () => {
     Template.fromStack(stageOf("Dev").stack).hasResourceProperties(
       "AWS::ApiGateway::DomainName",
-      { DomainName: "api.recipes-dev.philipdamra.dev" },
+      { DomainName: "api.dev.previa.food" },
     );
     Template.fromStack(stageOf("Prod").stack).hasResourceProperties(
       "AWS::ApiGateway::DomainName",
-      { DomainName: "api.recipes.philipdamra.dev" },
+      { DomainName: "api.previa.food" },
     );
-    Template.fromStack(stageOf("Dev").webStack).hasResourceProperties("AWS::Amplify::Domain", {
-      DomainName: "recipes-dev.philipdamra.dev",
+    Template.fromStack(stageOf("Dev").webStack).hasOutput("WebUrl", {
+      Value: "https://dev.previa.food",
     });
-    Template.fromStack(stageOf("Prod").webStack).hasResourceProperties("AWS::Amplify::Domain", {
-      DomainName: "recipes.philipdamra.dev",
+    Template.fromStack(stageOf("Prod").webStack).hasOutput("WebUrl", {
+      Value: "https://previa.food",
     });
   });
 

@@ -11,7 +11,7 @@ test.describe("a house recipe, for a visitor", () => {
 
     await expect(page.getByRole("heading", { level: 1, name: "Spaghetti Carbonara" })).toBeVisible();
     await expect(page).toHaveTitle(/Spaghetti Carbonara/);
-    await expect(page.getByText("By Mise kitchen")).toBeVisible();
+    await expect(page.getByText("By Previa kitchen")).toBeVisible();
     await expect(page.getByRole("term")).toHaveText(["Prep", "Cook", "Serves"]);
     await expect(page.getByRole("definition")).toHaveText(["10 min", "20 min", "4"]);
 

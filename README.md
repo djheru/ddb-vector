@@ -26,11 +26,14 @@ resource blocks the deployment until the index is `ACTIVE`.
   (`amazon.titan-embed-text-v2:0`), enabled per account and per region via the
   Bedrock console. Bedrock coverage is narrower than DynamoDB's; deploy to a
   region with both (us-east-1 and us-west-2 qualify).
-- **Two Route 53 public hosted zones** in the deployment account, one per
-  stage, each delegated from its parent domain. `lib/stage-config.ts` names
-  them. The pipeline stages create certificates and records in these zones;
-  a deployment waits forever on a zone that the parent does not delegate to.
-  Replace the names and zone ids with your own. A sandbox needs no zone.
+- **One Route 53 public hosted zone** in the deployment account, for the
+  domain of the site (`previa.food`). The name servers at the registrar of
+  the domain must be the name servers of this zone. `lib/stage-config.ts`
+  names the zone and the site prefix of each stage: Prod is at the apex of the
+  zone and Dev is at `dev.` under it. The pipeline stages create certificates
+  and records in the zone; a deployment waits forever on a zone that the
+  registrar does not point at. Replace the zone name and the zone id with your
+  own. A sandbox needs no zone.
 - **A CodeConnections GitHub connection** (one-time, manual): console >
   Developer Tools > Settings > Connections > create, authorize the GitHub app,
   copy the ARN into `cdk.json` under `codestarConnectionArn`. Also set
@@ -175,11 +178,17 @@ rule or a cleanup job before a real launch.
 
 ## Domains and CORS
 
-| Stage   | Site                                  | API                                       |
-| ------- | ------------------------------------- | ----------------------------------------- |
-| Dev     | `https://recipes-dev.philipdamra.dev` | `https://api.recipes-dev.philipdamra.dev` |
-| Prod    | `https://recipes.philipdamra.dev`     | `https://api.recipes.philipdamra.dev`     |
-| Sandbox | generated Amplify address             | generated API Gateway address             |
+| Stage   | Site                      | API                           |
+| ------- | ------------------------- | ----------------------------- |
+| Dev     | `https://dev.previa.food` | `https://api.dev.previa.food` |
+| Prod    | `https://previa.food`     | `https://api.previa.food`     |
+| Sandbox | generated Amplify address | generated API Gateway address |
+
+One hosted zone (`previa.food`) holds the records of both stages. The site
+sends `Strict-Transport-Security` with `includeSubDomains`, and the Prod site
+is at the apex of the domain. A browser that has opened the Prod site
+therefore uses HTTPS for every host name under `previa.food`. Give each new
+host name under the domain a certificate.
 
 The site and the API share a parent domain, but they are still different
 origins, so the browser still applies CORS. The API therefore answers every
@@ -191,7 +200,7 @@ a contract of real operations only.
 
 ## Web application
 
-`web/` holds the browser application ("Mise"): Vite, React, TypeScript, and
+`web/` holds the browser application ("Previa"): Vite, React, TypeScript, and
 Tailwind CSS. It uses the REST API and signs people in with the Cognito user
 pool of the stage. [web/README.md](web/README.md) has its commands, routes,
 configuration, and tests. [web/DESIGN.md](web/DESIGN.md) has the rules for its
@@ -208,7 +217,11 @@ npm --prefix web run dev
 
 `lib/web-hosting-stack.ts` declares an Amplify Hosting app, one branch, and
 the site domain for each stage. The hosted zone is in the same account, so
-Amplify writes the certificate validation record and the alias record itself.
+Amplify writes the certificate validation record and the site record itself.
+Dev and Prod share the zone, so each app has a domain association on the zone
+name (`previa.food`) with its own prefix: `dev` for Dev, and an empty prefix
+(the apex) for Prod. Amplify lets two apps share a domain when no host name
+is in both.
 The app has no repository connection: the pipeline builds `web/` with the
 outputs of the stage (API address, user pool, client id) and uploads the
 build, so a site always matches the API of its own stage. The app sends a

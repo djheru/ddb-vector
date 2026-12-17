@@ -4,7 +4,12 @@ import { CfnApp, CfnBranch, CfnDomain } from "aws-cdk-lib/aws-amplify";
 import { Policy, PolicyStatement, Role } from "aws-cdk-lib/aws-iam";
 import type { Construct } from "constructs";
 import { dump } from "js-yaml";
-import { ENVIRONMENT_TAG, WEB_BRANCH_NAME, apiDomainNameOf } from "./stage-config";
+import {
+  ENVIRONMENT_TAG,
+  WEB_BRANCH_NAME,
+  apiDomainNameOf,
+  siteDomainNameOf,
+} from "./stage-config";
 import type { SiteDomain, StageName } from "./stage-config";
 
 export interface WebHostingStackProps extends StackProps {
@@ -182,13 +187,20 @@ export class WebHostingStack extends Stack {
 
     if (props.domain) {
       // The hosted zone is in this account, so Amplify writes the certificate
-      // validation record and the alias record into it.
+      // validation record and the site record into it. The association names
+      // the zone and the prefix names the site: this is the form that the
+      // Amplify Hosting guide gives for a host name under a Route 53 zone
+      // ("To add a subdomain only"). Dev and Prod share the zone, so each app
+      // has an association on the same zone name with its own prefix. The
+      // guide lets two apps share a domain when no host name is in both.
       new CfnDomain(this, "SiteDomain", {
         appId: app.attrAppId,
-        domainName: props.domain.domainName,
+        domainName: props.domain.zoneName,
         enableAutoSubDomain: false,
         // An empty prefix maps the domain itself (the apex of the zone).
-        subDomainSettings: [{ prefix: "", branchName: branch.attrBranchName }],
+        subDomainSettings: [
+          { prefix: props.domain.sitePrefix, branchName: branch.attrBranchName },
+        ],
       });
     }
 
@@ -201,7 +213,7 @@ export class WebHostingStack extends Stack {
       description: "Generated Amplify address of the site",
     });
     this.webUrl = new CfnOutput(this, "WebUrl", {
-      value: props.domain ? `https://${props.domain.domainName}` : defaultUrl,
+      value: props.domain ? `https://${siteDomainNameOf(props.domain)}` : defaultUrl,
       description: "Address of the site for people (the custom domain when there is one)",
     });
   }

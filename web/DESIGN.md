@@ -1,6 +1,6 @@
-# Mise design rules
+# Previa design rules
 
-This file holds the rules of the Mise interface. Each rule names the check that enforces it, when one exists. Read it before you add a page, a button, a color, or a control.
+This file holds the rules of the Previa interface. Each rule names the check that enforces it, when one exists. Read it before you add a page, a button, a color, or a control.
 
 The tokens are in `src/styles/index.css`. Use a token. Do not write a color value in a component.
 
@@ -151,6 +151,6 @@ An empty state says one time what happened, and then offers an action.
 | No sideways scroll on wide screens | `e2e/layout.spec.ts` |
 | Chromium, Firefox, and WebKit | `playwright.config.ts` |
 
-The audit in `e2e/a11y.spec.ts` leaves out one result on purpose: the "label in name" rule on the wordmark. The wordmark draws its "i" as a dotless letter with the lamp as its dot, and the rule compares characters. The name of the link starts with "Mise".
+The audit in `e2e/a11y.spec.ts` leaves out one result on purpose: the "label in name" rule on the wordmark. The wordmark draws its "i" as a dotless letter with the lamp as its dot, and the rule compares characters. The name of the link starts with "Previa".
 
 A program finds about one third of accessibility defects. Test a new flow with the keyboard and with a screen reader also.

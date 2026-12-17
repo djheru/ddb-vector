@@ -60,7 +60,7 @@ describe("reading a recipe", () => {
 
   it("credits a recipe with no owner to the house", async () => {
     open(recipeFixture());
-    expect(await screen.findByText(/By Mise kitchen/)).toBeInTheDocument();
+    expect(await screen.findByText(/By Previa kitchen/)).toBeInTheDocument();
   });
 
   it("credits a cook's recipe to the cook", async () => {

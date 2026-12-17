@@ -26,9 +26,9 @@ export const signInAs = async (
   await page.addInitScript(
     ([key, value]) => {
       // A spec that signs out must stay signed out after a reload.
-      if (window.sessionStorage.getItem("mise.e2e.seeded") === null) {
+      if (window.sessionStorage.getItem("previa.e2e.seeded") === null) {
         window.localStorage.setItem(key, value);
-        window.sessionStorage.setItem("mise.e2e.seeded", "1");
+        window.sessionStorage.setItem("previa.e2e.seeded", "1");
       }
     },
     [MOCK_SESSION_KEY, JSON.stringify(user)] as const,

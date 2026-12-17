@@ -15,7 +15,9 @@ export interface ApiDomainProps {
 /**
  * Serves the API at `api.<site domain>`: a certificate that CloudFormation
  * validates through the hosted zone, a regional API Gateway domain mapped to
- * the deployed stage, and an alias record.
+ * the deployed stage, and an alias record. The zone can hold more than one
+ * stage, so the zone name comes from the configuration and not from the name
+ * of the site.
  *
  * The API and the site still have different origins (`api.x` and `x`), so the
  * API also sends CORS headers. The shared parent domain does not remove them.
@@ -31,7 +33,7 @@ export class ApiDomain extends Construct {
     this.domainName = apiDomainNameOf(props.site);
     const zone = HostedZone.fromHostedZoneAttributes(this, "Zone", {
       hostedZoneId: props.site.hostedZoneId,
-      zoneName: props.site.domainName,
+      zoneName: props.site.zoneName,
     });
 
     const certificate = new Certificate(this, "Certificate", {

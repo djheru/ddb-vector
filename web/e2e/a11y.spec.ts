@@ -43,11 +43,11 @@ const SIGNED_IN_PAGES = [
 /**
  * The one known false result. The wordmark draws its "i" as a dotless letter
  * with the lamp as its dot. The rule compares characters, so it does not find
- * "Mise" in the visible text. The name of the link starts with the word that a
+ * "Previa" in the visible text. The name of the link starts with the word that a
  * person reads and says, which is what WCAG 2.5.3 asks for.
  */
 const LABEL_IN_NAME_RULE = "label-content-name-mismatch";
-const WORDMARK_NAME = 'aria-label="Mise, home"';
+const WORDMARK_NAME = 'aria-label="Previa, home"';
 
 /** One line for each element that breaks a rule: the rule, what it asks for, and the element. */
 const violationsOf = async (page: Page): Promise<string[]> => {

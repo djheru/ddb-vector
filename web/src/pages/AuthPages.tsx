@@ -221,7 +221,7 @@ export const SignInPage = () => {
         title="Sign in"
         lead={
           <>
-            New to Mise? <TextLink to={signUpHref(next)}>Create an account</TextLink>
+            New to Previa? <TextLink to={signUpHref(next)}>Create an account</TextLink>
           </>
         }
       />

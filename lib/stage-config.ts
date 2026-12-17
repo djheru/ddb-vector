@@ -1,24 +1,38 @@
 export type StageName = "dev" | "prod";
 
 export interface SiteDomain {
-  /** The address of the web site. The API address is `api.` under it. */
-  readonly domainName: string;
-  /** The Route 53 public hosted zone whose name is `domainName`. */
+  /** The name of the Route 53 public hosted zone that holds the records of the stage. */
+  readonly zoneName: string;
   readonly hostedZoneId: string;
+  /**
+   * The label of the site under the zone: "dev" gives `dev.<zone name>`. An
+   * empty string puts the site at the apex of the zone.
+   */
+  readonly sitePrefix: string;
 }
 
 /**
- * The public hosted zones exist before the first deployment. Each one is in
- * the same account as its stage, and its parent zone delegates to it.
+ * The public hosted zone exists before the first deployment. It is in the
+ * same account as the stages, and the name servers at the registrar of the
+ * domain are the name servers of this zone. Dev and Prod share the zone, so
+ * each stage needs its own `sitePrefix`.
  */
+const PREVIA_ZONE = { zoneName: "previa.food", hostedZoneId: "Z086519623EFKGNDNS83D" } as const;
+
 export const SITE_DOMAINS = {
-  dev: { domainName: "recipes-dev.philipdamra.dev", hostedZoneId: "Z02980511A0SGU6C60MTY" },
-  prod: { domainName: "recipes.philipdamra.dev", hostedZoneId: "Z079114226XLB6GXAEAO5" },
+  dev: { ...PREVIA_ZONE, sitePrefix: "dev" },
+  prod: { ...PREVIA_ZONE, sitePrefix: "" },
 } as const satisfies Record<StageName, SiteDomain>;
+
+/** The address of the web site: the zone name, or the site prefix under it. */
+export const siteDomainNameOf = (site: SiteDomain): string =>
+  site.sitePrefix === "" ? site.zoneName : `${site.sitePrefix}.${site.zoneName}`;
 
 export const API_SUBDOMAIN = "api";
 
-export const apiDomainNameOf = (site: SiteDomain): string => `${API_SUBDOMAIN}.${site.domainName}`;
+/** The address of the API: `api.` under the site of the same stage. */
+export const apiDomainNameOf = (site: SiteDomain): string =>
+  `${API_SUBDOMAIN}.${siteDomainNameOf(site)}`;
 
 /**
  * Tag key on the user pool and on the web hosting app and branch. The value is

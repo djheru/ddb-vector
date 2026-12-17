@@ -32,7 +32,7 @@ const settle = async (page: Page): Promise<void> => {
 
 const shoot = async (page: Page, name: string, fullPage = true): Promise<void> => {
   await settle(page);
-  await page.screenshot({ path: path.join(OUTPUT_DIR, `mise-${name}.png`), fullPage });
+  await page.screenshot({ path: path.join(OUTPUT_DIR, `previa-${name}.png`), fullPage });
 };
 
 test.use({ reducedMotion: "reduce" });

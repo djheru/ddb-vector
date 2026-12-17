@@ -25,10 +25,10 @@ const result = parseConfig(import.meta.env, import.meta.env.PROD);
 
 if (!result.ok) {
   // A build with missing variables says so plainly, on the page and in the console.
-  console.error("Mise configuration is not valid", result.problems);
+  console.error("Previa configuration is not valid", result.problems);
   root.render(
     <main className="mx-auto flex min-h-dvh max-w-xl flex-col justify-center gap-4 px-6">
-      <h1 className="text-title">Mise is not set up yet</h1>
+      <h1 className="text-title">Previa is not set up yet</h1>
       <p className="text-ink-soft">
         This build is missing its connection settings. Set the variables from web/.env.example,
         then build again.

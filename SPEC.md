@@ -580,7 +580,7 @@ The service gets a public web application. Anyone browses and searches. A signed
 
 ### 21.4 Domains, CORS, web hosting
 
-- `lib/stage-config.ts` maps each pipeline stage to a site domain and a hosted zone id. The API is at `api.<site domain>`: an ACM certificate validated through the zone, a regional API Gateway domain (TLS 1.2), and an alias record. A sandbox has no domain.
+- `lib/stage-config.ts` maps each pipeline stage to a site domain and a hosted zone id (one zone and a site prefix for each stage since Section 23). The API is at `api.<site domain>`: an ACM certificate validated through the zone, a regional API Gateway domain (TLS 1.2), and an alias record. A sandbox has no domain.
 - The site and the API are different origins, so CORS applies. Every Lambda response and every gateway response carries `Access-Control-Allow-Origin: *`. `lib/openapi.ts` adds an `OPTIONS` mock method to every path of the API definition at synth. `openapi.yaml` holds no `OPTIONS` operation.
 - `<Stage>-RecipecatalogWeb` declares an Amplify Hosting app (no repository), one branch (`main`), a rewrite rule for client-side routes, security headers with a Content-Security-Policy, and the domain association. The pipeline uploads each build as a manual deployment.
 - The stage stacks deploy after the pipeline stack, so a pipeline role cannot name a stage resource by ARN. `ValidateDev` reaches the user pool through the `recipecatalog:environment` tag (IAM condition `aws:ResourceTag`). A web deploy step has a role with a fixed name (`Recipecatalog-WebDeploy-<Stage>`), and the web stack of the stage gives that role its Amplify permissions.
@@ -684,3 +684,39 @@ Measured on 2026-12-16 in the Playwright container image on a workstation (arm64
 - The 0.3 "loose match" threshold and the example searches of the site were tuned on the 12 seed recipes. Measure again on a larger catalog.
 - The screen wake lock depends on the browser. Where the browser has no wake lock or refuses it, cook mode says so and works without it.
 - A program finds only a part of the accessibility defects. The axe run does not replace a test with a screen reader.
+
+## 23. Addendum: the name Previa and the domain `previa.food` (2026-12-16)
+
+The site has a new name and a new domain. Read this section with Section 21.4. Where the two differ, this section applies.
+
+### 23.1 Name
+
+- The name of the site is Previa. The earlier name was Mise.
+- The name is in the web application (wordmark, tab titles, page copy, the credit of a recipe with no owner: "Previa kitchen"), in the sign-up email of the user pool, and in the documents.
+- No AWS resource name, stack name, table name, or tag holds the name of the site. They keep `Recipecatalog`.
+
+### 23.2 Domains
+
+| Stage | Site | API |
+| --- | --- | --- |
+| Dev | `dev.previa.food` | `api.dev.previa.food` |
+| Prod | `previa.food` | `api.previa.food` |
+
+- One Route 53 public hosted zone, `previa.food`, holds the records of both stages. It exists before the first deployment, in the account of the stages. The name servers at the registrar are the name servers of the zone.
+- `SiteDomain` is `{ zoneName, hostedZoneId, sitePrefix }`. Prod has an empty prefix: its site is at the apex of the zone. Dev has the prefix `dev`. `siteDomainNameOf` gives the address of a site, and `apiDomainNameOf` gives `api.` under it. A unit test refuses two stages with the same site name.
+- The API domain is as in Section 21.4. The certificate validation record and the alias record go into the shared zone, so `ApiDomain` reads `zoneName` and not the name of the site.
+- Each Amplify app has one domain association on the zone name with the prefix of its stage. This is the form that the Amplify Hosting guide gives for a host name under a Route 53 zone. Amplify lets two apps share a domain when no host name is in both.
+
+### 23.3 What the first deployment of this change does
+
+- CloudFormation replaces the certificate, the API Gateway domain name, its base path mapping, the alias record, and the Amplify domain association of the stage. It creates each new resource first and deletes the old one at the end of the stack update.
+- The addresses under `philipdamra.dev` stop at that deployment. No redirect goes from an old address to a new one.
+- The two earlier hosted zones are not part of any stack. No deployment deletes them.
+- The user pool changes in place: only the text of the sign-up email changes. Accounts stay.
+- The Dev site shows its earlier build under the new Content-Security-Policy from the web stack update to the end of `DeployWebDev`. That build calls the earlier API address, so the Dev site cannot load recipes in that time.
+
+### 23.4 Limits that this change accepts
+
+- The site sends `Strict-Transport-Security` with `includeSubDomains`, and the Prod site is at the apex of the domain. A browser that has opened the Prod site uses HTTPS for every host name under `previa.food`. Each new host name under the domain needs a certificate.
+- `www.previa.food` has no record. A person who types it gets no site.
+- Dev and Prod share one zone, so a wrong record in the zone can affect both stages. Both Amplify apps have their domain association on `previa.food`, so the removal of one association needs a check that the site of the other stage still has its records.

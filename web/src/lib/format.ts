@@ -53,6 +53,6 @@ export const servingsLabel = (servings: number): string =>
   servings === 1 ? "1 serving" : `${servings} servings`;
 
 /** Recipes that a curator added through the admin API have no owner. */
-export const HOUSE_NAME = "Mise kitchen";
+export const HOUSE_NAME = "Previa kitchen";
 
 export const authorLabel = (ownerName: string | undefined): string => ownerName ?? HOUSE_NAME;

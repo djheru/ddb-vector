@@ -14,7 +14,7 @@ describe("ResultRow", () => {
 
   it("credits a recipe with no owner to the house", () => {
     renderWithApp(<ResultRow result={resultFixture()} bestSimilarity={0.4} />);
-    expect(screen.getByText("Italian, by Mise kitchen")).toBeInTheDocument();
+    expect(screen.getByText("Italian, by Previa kitchen")).toBeInTheDocument();
   });
 
   it("shows prep and cook time apart, because the filters limit each one", () => {

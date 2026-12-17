@@ -59,8 +59,8 @@ export class UserDirectory extends Construct {
       accountRecovery: AccountRecovery.EMAIL_ONLY,
       userVerification: {
         emailStyle: VerificationEmailStyle.CODE,
-        emailSubject: "Your Mise verification code",
-        emailBody: "Your Mise verification code is {####}",
+        emailSubject: "Your Previa verification code",
+        emailBody: "Your Previa verification code is {####}",
       },
       removalPolicy: props.removalPolicy,
       deletionProtection: props.deletionProtection,

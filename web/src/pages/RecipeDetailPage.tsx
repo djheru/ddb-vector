@@ -177,7 +177,7 @@ interface IngredientsProps {
   readonly onClear: () => void;
 }
 
-/** Mise en place: tick each ingredient as it goes on the counter. */
+/** The ingredients. In cook mode, a cook ticks each one as it goes on the counter. */
 const Ingredients = ({ recipe, have, cooking, onToggle, onClear }: IngredientsProps) => {
   const total = recipe.ingredients.length;
   return (

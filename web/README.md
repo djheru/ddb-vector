@@ -1,4 +1,4 @@
-# Mise web application
+# Previa web application
 
 The browser application for the recipe catalog: Vite, React, TypeScript, and Tailwind CSS. It talks to the REST API in `openapi/openapi.yaml` and signs people in with the Cognito user pool of the stage.
 

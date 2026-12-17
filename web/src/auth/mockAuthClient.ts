@@ -8,8 +8,8 @@ import type { AuthClient, AuthUser } from "./types";
  * in. A production build never uses it (see parseConfig).
  */
 export const MOCK_CONFIRMATION_CODE = "123456";
-export const MOCK_ACCOUNTS_KEY = "mise.mock.accounts";
-export const MOCK_SESSION_KEY = "mise.mock.session";
+export const MOCK_ACCOUNTS_KEY = "previa.mock.accounts";
+export const MOCK_SESSION_KEY = "previa.mock.session";
 
 export interface MockAccount extends AuthUser {
   readonly password: string;

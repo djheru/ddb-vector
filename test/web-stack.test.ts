@@ -153,13 +153,13 @@ describe("web hosting stack", () => {
   it("limits browser connections to the API of the same stage, Cognito, and the upload bucket", () => {
     expect(directive(dev.template, "connect-src")).toEqual([
       "'self'",
-      "https://api.recipes-dev.philipdamra.dev",
+      "https://api.dev.previa.food",
       "https://cognito-idp.us-east-1.amazonaws.com",
       "https://*.s3.us-east-1.amazonaws.com",
       "https://*.s3.amazonaws.com",
     ]);
-    expect(directive(prod.template, "connect-src")).toContain("https://api.recipes.philipdamra.dev");
-    expect(directive(prod.template, "connect-src").join(" ")).not.toContain("recipes-dev");
+    expect(directive(prod.template, "connect-src")).toContain("https://api.previa.food");
+    expect(directive(prod.template, "connect-src").join(" ")).not.toContain("api.dev.");
   });
 
   it("lets a sandbox site call the generated API Gateway address", () => {
@@ -185,17 +185,24 @@ describe("web hosting stack", () => {
     expect(headersFor(dev.template, "**")["Cache-Control"]).toBeUndefined();
   });
 
-  it("serves the dev site at the apex of the dev hosted zone", () => {
+  // The Amplify Hosting guide adds a host name under a Route 53 zone as the
+  // zone name plus a prefix, so each app names the zone. The prefix is the
+  // only difference between the two stages.
+  it("serves the dev site at dev.previa.food: the dev prefix of the hosted zone and nothing else", () => {
+    dev.template.resourceCountIs("AWS::Amplify::Domain", 1);
     dev.template.hasResourceProperties("AWS::Amplify::Domain", {
-      DomainName: "recipes-dev.philipdamra.dev",
+      DomainName: "previa.food",
       EnableAutoSubDomain: false,
-      SubDomainSettings: [{ Prefix: "", BranchName: Match.anyValue() }],
+      SubDomainSettings: [{ Prefix: "dev", BranchName: Match.anyValue() }],
     });
   });
 
-  it("serves the prod site at the apex of the prod hosted zone", () => {
+  it("serves the prod site at previa.food: the apex of the hosted zone and nothing else", () => {
+    prod.template.resourceCountIs("AWS::Amplify::Domain", 1);
     prod.template.hasResourceProperties("AWS::Amplify::Domain", {
-      DomainName: "recipes.philipdamra.dev",
+      DomainName: "previa.food",
+      EnableAutoSubDomain: false,
+      SubDomainSettings: [{ Prefix: "", BranchName: Match.anyValue() }],
     });
   });
 
@@ -255,8 +262,8 @@ describe("web hosting stack", () => {
   it("exposes the app id for deployments and the address of the site", () => {
     dev.template.hasOutput("WebAppId", {});
     dev.template.hasOutput("WebDefaultUrl", {});
-    dev.template.hasOutput("WebUrl", { Value: "https://recipes-dev.philipdamra.dev" });
-    prod.template.hasOutput("WebUrl", { Value: "https://recipes.philipdamra.dev" });
+    dev.template.hasOutput("WebUrl", { Value: "https://dev.previa.food" });
+    prod.template.hasOutput("WebUrl", { Value: "https://previa.food" });
   });
 
   it("falls back to the generated address as the site address of a sandbox", () => {

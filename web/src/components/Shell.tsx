@@ -282,7 +282,7 @@ const MobileDrawer = ({ open, onClose }: { readonly open: boolean; readonly onCl
 const Footer = () => (
   <footer className="mt-20 border-t border-line px-4 py-8 text-sm text-ink-faint sm:px-6 lg:px-10">
     <div className="flex flex-wrap items-center justify-between gap-x-8 gap-y-3">
-      <p>Mise is a community recipe catalog. Cook from it, add to it.</p>
+      <p>Previa is a community recipe catalog. Cook from it, add to it.</p>
       <nav aria-label="Footer">
         <ul className="flex flex-wrap gap-x-6 gap-y-2">
           <li>
