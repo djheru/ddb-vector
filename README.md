@@ -279,6 +279,54 @@ a direct Lambda resolver would flatten every thrown error to
 `Lambda:Unhandled`. The AppSync API key expires after 365 days (the AppSync
 maximum); rotation is manual.
 
+## Recipe data
+
+`scripts/data/` holds two seed files in the `RecipeInput` shape.
+
+- `recipes.json`: 107 recipes.
+- `based-cooking.json`: recipes from [based.cooking](https://github.com/LukeSmithxyz/based.cooking),
+  a collection in the public domain (the Unlicense).
+  `scripts/import-based-cooking.ts` writes this file from a local clone:
+
+```bash
+git clone --depth 1 https://github.com/LukeSmithxyz/based.cooking /tmp/based.cooking
+npx tsx scripts/import-based-cooking.ts /tmp/based.cooking
+```
+
+The conversion rules are in `scripts/based-cooking.ts`:
+
+- It never copies the author of a recipe.
+- It removes each sentence that holds a link, a donation request, a
+  contributor credit, or a reference to the source site or to a photo.
+- It leaves out a recipe that credits another cook, another site, or a
+  publication. It does not remove that credit and keep the recipe.
+- It claims no dietary tag. The tags of the collection are not reliable.
+- It gives a recipe with no cuisine tag the cuisine `international`.
+
+- It takes a prep time, a cook time, or a number of servings that a file does
+  not give from `ESTIMATES_BY_SLUG` in `scripts/based-cooking-estimates.ts`.
+  A value of the file comes before an estimate.
+- It replaces a prep time, a cook time, or a number of servings that the text
+  of the same recipe contradicts (`CORRECTIONS_BY_SLUG` in the same file).
+  Each correction names the value that it replaces. When the file gives
+  another value, the converter keeps the value of the file and gives the
+  warning `correction not used`.
+
+Read the report of each run. It lists each recipe that the conversion left
+out, with the reason. Five tables hold the decisions of a person who read the
+collection: `LEFT_OUT_BY_SLUG`, `SOURCE_PATCHES`, and `CUISINE_BY_SLUG` in
+`scripts/based-cooking.ts`, and `ESTIMATES_BY_SLUG` and `CORRECTIONS_BY_SLUG`
+in `scripts/based-cooking-estimates.ts`.
+
+The store writes 0 minutes and 1 serving for a recipe with no value, and the
+site shows that number as a fact. So the report also lists each recipe that
+lacks a prep time, a cook time, or servings. Read such a recipe and add an
+estimate before you load the file. The rules of the estimates and of the
+corrections are in `scripts/based-cooking-estimates.ts` (a wait counts as
+prep time, a dish with no heat has a cook time of 0).
+
+The script writes a file only. `npm run seed` does not read a seed file.
+
 ## Seed and smoke
 
 ```bash
@@ -494,7 +542,7 @@ that a result returns; this makes the response smaller, but it does not lower
 | `graphql/`                               | GraphQL schema and the shared resolver                         |
 | `web/`                                   | The web application (Vite, React, Tailwind CSS)                |
 | `bruno/`                                 | Manual test collection                                         |
-| `scripts/`                               | `seed.ts`, `smoke.ts`, the test-user wrapper, `deploy-web.ts`  |
+| `scripts/`                               | `seed.ts`, `smoke.ts`, the test-user wrapper, `deploy-web.ts`, the based.cooking import |
 | `test/`                                  | vitest unit tests + CDK assertion tests                        |
 
 ## Scripts
