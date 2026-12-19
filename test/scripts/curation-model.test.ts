@@ -113,6 +113,15 @@ describe("createToolCaller", () => {
     expect(result?.content?.[0]?.text).toMatch(/JSON array/);
   });
 
+  it("tells the model that a field with listed values takes one of them", async () => {
+    bedrockMock.on(ConverseCommand).resolvesOnce(answer({ count: "two" })).resolves(answer({ count: 2 }));
+
+    await callTool(request);
+
+    const correction = bedrockMock.commandCalls(ConverseCommand)[1]?.args[0].input.messages?.[2]?.content?.[0]?.toolResult?.content?.[0]?.text;
+    expect(correction).toMatch(/one of the values that the schema lists/);
+  });
+
   it("repeats the plain request when the refused answer holds no tool call", async () => {
     bedrockMock
       .on(ConverseCommand)

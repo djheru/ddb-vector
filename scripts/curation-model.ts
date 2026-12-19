@@ -120,7 +120,9 @@ const toolInputOf = (output: ConverseCommandOutput, toolName: string): unknown =
 
 const SHAPE_CORRECTION =
   "The tool input does not have the agreed shape. Send every field of the schema with its own type: " +
-  "a list is a JSON array, not a string that holds JSON. Quote words of the recipe in single quotes, " +
+  "a list is a JSON array, not a string that holds JSON. A field with a fixed list of values takes " +
+  "one of the values that the schema lists, and no other word: when no listed value fits an entry, " +
+  "leave the entry out. Quote words of the recipe in single quotes, " +
   "with no double quote inside a text. Call the tool again with the corrected input.";
 
 /**
