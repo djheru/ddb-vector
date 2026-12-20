@@ -19,7 +19,8 @@ interface Seed {
   readonly steps: readonly string[];
 }
 
-// The same twelve recipes that scripts/seed.ts puts in a new stage: no photos, no ratings.
+// Twelve recipes for the mock API of the specs: no photos, no ratings. They are the demo
+// recipes of the first seeder. The seed file of a stage is scripts/data/catalog.json.
 const SEEDS: readonly Seed[] = [
   {
     id: "spicy-chicken-stew",

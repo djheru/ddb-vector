@@ -123,7 +123,7 @@ recipe-catalog-cdk/
 │       ├── Search Query Too Long.bru
 │       └── Wrong Api Key.bru
 ├── scripts/
-│   ├── seed.ts                       # loads ~12 sample recipes via the API
+│   ├── seed.ts                       # loads scripts/data/catalog.json via the GraphQL API
 │   └── smoke.ts                      # end-to-end sanity checks
 ├── test/
 │   ├── stack.test.ts                 # CDK assertions
@@ -284,7 +284,7 @@ As the reference: conditional `DeleteItem` on `attribute_exists(recipeId)`, `Con
 
 ## 9. Seed and smoke scripts
 
-- `scripts/seed.ts`: posts ~12 recipes spanning at least four cuisines and varied dietary tags through the deployed API (reads `API_URL` and `API_KEY` from env). Idempotence is not required; it is a demo seeder.
+- `scripts/seed.ts`: loads the seed file `scripts/data/catalog.json` (a copy of the Prod catalog, in the `RecipeInput` shape) through the GraphQL API (reads `GRAPHQL_URL` and `GRAPHQL_API_KEY` from env). It creates each recipe whose name the stage does not hold, 3 at a time, so a second run creates only what the first run did not. The rules are in `scripts/seeding.ts`. (The first seeder posted ~12 demo recipes and was not idempotent.)
 - `scripts/smoke.ts`: (1) create a distinctive recipe, (2) get it and assert the embedding is absent, (3) search with a paraphrase of it (no shared keywords) and assert it appears with `similarity` above threshold and that results are sorted by `similarity` descending, (4) search with the `cuisine` filter and assert only that cuisine returns, then run the filter probes from `scripts/smoke-filter-probes.ts` and the conflicting-cuisine-filter check (Section 18), (5) update it and assert 200, (6) update a random id and assert 404, (7) delete it. Exit non-zero on any failure.
 
 ## 10. Bruno collection (manual testing)

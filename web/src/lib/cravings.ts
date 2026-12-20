@@ -2,8 +2,8 @@ import { searchHref } from "./searchParams";
 
 /**
  * Example searches. Each one has a close answer in the seed catalog
- * (scripts/seed.ts), so no example leads to an empty page. Check a new one
- * against a deployed stage before it goes in this list.
+ * (scripts/data/catalog.json), so no example leads to an empty page. Check a
+ * new one against a deployed stage before it goes in this list.
  */
 export const EXAMPLE_CRAVINGS = [
   "something spicy with chicken",

@@ -1,5 +1,6 @@
 /**
- * Converts a local copy of the based.cooking collection into a seed file.
+ * Converts a local copy of the based.cooking collection into a file in the
+ * shape of the seed file (a list of `RecipeInput` records).
  *
  * based.cooking is in the public domain (the Unlicense). The conversion
  * removes contributor credits and donation links, and it leaves out each
@@ -18,13 +19,17 @@
  *   git clone --depth 1 https://github.com/LukeSmithxyz/based.cooking /tmp/based.cooking
  *   npx tsx scripts/import-based-cooking.ts /tmp/based.cooking
  *
- * The script writes a file. It does not call an API. `scripts/seed.ts` does
- * not read a seed file, so a load into a stage needs its own step.
+ * The script writes a file. It does not call an API. The repository does not
+ * keep that file: its recipes are in metric units, as they were before the
+ * quality pass. `scripts/seed.ts` reads `scripts/data/catalog.json` only, so a
+ * recipe of an import reaches a stage only after a person adds it to that file.
  *
  * Options:
- *   --out=<file>        the seed file to write (default scripts/data/based-cooking.json)
+ *   --out=<file>        the file to write (default scripts/data/based-cooking.json)
  *   --existing=<file>   a seed file whose recipe names this import must not repeat
- *                       (default scripts/data/recipes.json; give it again for more files)
+ *                       (no default; give it again for more files). With
+ *                       --existing=scripts/data/catalog.json the import writes only
+ *                       the recipes whose names the catalog does not hold.
  */
 import { existsSync } from "node:fs";
 import { readdir, readFile, writeFile } from "node:fs/promises";
@@ -38,7 +43,6 @@ const FAILURE_STATUS = 1;
 const FIRST_ARGUMENT_INDEX = 2;
 const JSON_INDENT = 2;
 const DEFAULT_OUT_FILE = "scripts/data/based-cooking.json";
-const DEFAULT_EXISTING_FILE = "scripts/data/recipes.json";
 const RECIPE_EXTENSION = ".md";
 // Hugo section pages such as _index.md are not recipes.
 const SECTION_PAGE_PREFIX = "_";
@@ -56,13 +60,7 @@ if (!sourceDirectory) {
 }
 
 const outFile = optionValues("out")[0] ?? DEFAULT_OUT_FILE;
-const givenExistingFiles = optionValues("existing");
-const existingFiles =
-  givenExistingFiles.length > 0
-    ? givenExistingFiles
-    : existsSync(DEFAULT_EXISTING_FILE)
-      ? [DEFAULT_EXISTING_FILE]
-      : [];
+const existingFiles = optionValues("existing");
 
 const contentDirectory = join(sourceDirectory, "content");
 const authorsDirectory = join(sourceDirectory, "data", "authors");

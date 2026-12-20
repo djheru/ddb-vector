@@ -14,8 +14,8 @@
  * The rules of the estimates:
  * - `prepTimeMinutes` is the work before and between the cooking, plus each
  *   wait that the dish needs before it is ready (rise, marinade, soak,
- *   fermentation, cooling before the next step). `scripts/data/recipes.json`
- *   counts a wait in the same way.
+ *   fermentation, cooling before the next step). The other recipes of
+ *   `scripts/data/catalog.json` count a wait in the same way.
  * - `cookTimeMinutes` is the time on the heat. A dish with no heat has 0.
  * - `servings` comes from the quantities. For bread, biscuits, cookies, and
  *   sweets it is the number of pieces or slices. For a sauce, a spread, a

@@ -281,17 +281,29 @@ maximum); rotation is manual.
 
 ## Recipe data
 
-`scripts/data/` holds two seed files in the `RecipeInput` shape.
+`scripts/data/catalog.json` is the seed file: a list of 470 recipes in the
+`RecipeInput` shape. It is a copy of the Prod catalog on 2026-12-19, after the
+quality pass and the conversion to US customary units. Each record holds the
+content of a recipe only: no id, no owner, no rating. `npm run seed` loads
+this file into a stage (see Seed and smoke). A test reads the file with the
+validator of the API, so a record that the API would refuse fails `npm test`.
 
-- `recipes.json`: 107 recipes.
-- `based-cooking.json`: recipes from [based.cooking](https://github.com/LukeSmithxyz/based.cooking),
-  a collection in the public domain (the Unlicense).
-  `scripts/import-based-cooking.ts` writes this file from a local clone:
+377 of the recipes come from [based.cooking](https://github.com/LukeSmithxyz/based.cooking),
+a collection in the public domain (the Unlicense).
+`scripts/import-based-cooking.ts` converts a local clone of the collection to
+a file in the same shape:
 
 ```bash
 git clone --depth 1 https://github.com/LukeSmithxyz/based.cooking /tmp/based.cooking
 npx tsx scripts/import-based-cooking.ts /tmp/based.cooking
 ```
+
+The import writes `scripts/data/based-cooking.json`. The repository does not
+keep that file: its recipes are in metric units, as they were before the
+quality pass, and `npm run seed` does not read it. A recipe of an import
+reaches a stage only after a person adds it to `catalog.json`. With
+`--existing=scripts/data/catalog.json` the import writes only the recipes
+whose names the catalog does not hold.
 
 The conversion rules are in `scripts/based-cooking.ts`:
 
@@ -321,16 +333,16 @@ in `scripts/based-cooking-estimates.ts`.
 The store writes 0 minutes and 1 serving for a recipe with no value, and the
 site shows that number as a fact. So the report also lists each recipe that
 lacks a prep time, a cook time, or servings. Read such a recipe and add an
-estimate before you load the file. The rules of the estimates and of the
-corrections are in `scripts/based-cooking-estimates.ts` (a wait counts as
-prep time, a dish with no heat has a cook time of 0).
+estimate before you add the recipe to the seed file. The rules of the
+estimates and of the corrections are in `scripts/based-cooking-estimates.ts`
+(a wait counts as prep time, a dish with no heat has a cook time of 0).
 
-The script writes a file only. `npm run seed` does not read a seed file.
+The script writes a file only. It does not call an API.
 
 ## Seed and smoke
 
 ```bash
-# ~12 sample recipes through the curator path (they have no owner)
+# the recipes of scripts/data/catalog.json through the curator path (they have no owner)
 GRAPHQL_URL=<GraphqlUrl output> GRAPHQL_API_KEY=<appsync key> npm run seed
 
 # end-to-end checks: REST leg + GraphQL leg, as two short-lived test users
@@ -339,6 +351,15 @@ GRAPHQL_URL=<GraphqlUrl output> GRAPHQL_API_KEY=<appsync key> \
 USER_POOL_ID=<UserPoolId output> USER_POOL_CLIENT_ID=<UserPoolClientId output> \
   npx tsx scripts/with-test-users.ts 'npm run smoke'
 ```
+
+The seeder creates each recipe of the seed file whose name the stage does not
+hold. The name is the identity of a seeded recipe, without regard to letter
+case. So a second run is safe: it creates only the recipes that the first run
+did not. The seeder runs 3 creates at one time, because each create calls
+Bedrock for the embedding and Bedrock throttles a higher number. It sends a
+create that the API refuses one more time after 3 seconds. A full load takes
+some minutes. The exit status is 1 when the seeder did not create a recipe;
+run it again. The rules are in `scripts/seeding.ts`.
 
 The wrapper needs AWS credentials with `cognito-idp:AdminCreateUser`,
 `AdminSetUserPassword`, `AdminInitiateAuth`, and `AdminDeleteUser` on the
