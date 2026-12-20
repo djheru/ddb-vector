@@ -94,10 +94,21 @@ export const FILTER_PROBES: readonly FilterProbe[] = [
   },
 ];
 
-/** The REST body and the GraphQL variables use the same field names. */
-export const probeSearchRequest = (probe: FilterProbe): Record<string, unknown> => ({
+/**
+ * The search with no filter that must find the smoke recipe. It asks for the
+ * largest page. A stage with a full catalog holds recipes that are closer to
+ * the paraphrase than the smoke recipe is, and the default page (5 results)
+ * does not reach it. Dev on 2026-12-19: 470 recipes, the smoke recipe in
+ * place 10.
+ */
+export const paraphraseSearchRequest = (): Record<string, unknown> => ({
   query: PARAPHRASE_QUERY,
   topK: FILTER_CHECK_PAGE_SIZE,
+});
+
+/** The REST body and the GraphQL variables use the same field names. */
+export const probeSearchRequest = (probe: FilterProbe): Record<string, unknown> => ({
+  ...paraphraseSearchRequest(),
   ...probe.filters,
 });
 

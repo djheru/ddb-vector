@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { TOP_K_DEFAULT, TOP_K_MAX } from "../../functions/shared/types";
 import type { SearchFilters } from "../../functions/shared/types";
 import {
   evaluateProbe,
   FILTER_CHECK_PAGE_SIZE,
   FILTER_PROBES,
   PARAPHRASE_QUERY,
+  paraphraseSearchRequest,
   probeSearchRequest,
   SMOKE_COOK_TIME_MINUTES,
   SMOKE_CUISINE,
@@ -129,6 +131,48 @@ describe("smoke filter probes", () => {
       query: PARAPHRASE_QUERY,
       topK: FILTER_CHECK_PAGE_SIZE,
       ...probe.filters,
+    });
+  });
+});
+
+// Dev on 2026-12-19, with the full catalog (470 recipes): 9 recipes were
+// closer to the paraphrase than the smoke recipe, so it was in place 10.
+const CLOSER_RECIPES_IN_A_FULL_STAGE = 9;
+const SIMILARITY_STEP = 0.01;
+
+/**
+ * One page of a search in a stage where `closerRecipes` recipes are closer to
+ * the query than the smoke recipe. The page size follows the API: the default
+ * when the request names none, and never more than the maximum.
+ */
+const searchPage = (
+  request: Record<string, unknown>,
+  closerRecipes: number,
+): SmokeSearchResult[] => {
+  const pageSize =
+    typeof request.topK === "number" ? Math.min(request.topK, TOP_K_MAX) : TOP_K_DEFAULT;
+  const closer = Array.from(
+    { length: closerRecipes },
+    (_, index): SmokeSearchResult => ({
+      recipeId: `closer-${index}`,
+      similarity: smokeRecipe.similarity + (index + 1) * SIMILARITY_STEP,
+    }),
+  );
+  return [...closer, smokeRecipe]
+    .sort((a, b) => b.similarity - a.similarity)
+    .slice(0, pageSize);
+};
+
+describe("the paraphrase search of the smoke script", () => {
+  it("finds the smoke recipe in a stage where other recipes are closer to the paraphrase", () => {
+    const page = searchPage(paraphraseSearchRequest(), CLOSER_RECIPES_IN_A_FULL_STAGE);
+    expect(page.map((result) => result.recipeId)).toContain(SMOKE_RECIPE_ID);
+  });
+
+  it("sends the paraphrase query and the largest page, with no filter", () => {
+    expect(paraphraseSearchRequest()).toEqual({
+      query: PARAPHRASE_QUERY,
+      topK: FILTER_CHECK_PAGE_SIZE,
     });
   });
 });

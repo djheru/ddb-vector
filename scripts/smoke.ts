@@ -21,6 +21,7 @@ import type { RecipeInput } from "../functions/shared/types";
 import {
   evaluateProbe,
   FILTER_PROBES,
+  paraphraseSearchRequest,
   probeSearchRequest,
   SMOKE_COOK_TIME_MINUTES,
   SMOKE_CUISINE,
@@ -263,8 +264,9 @@ const graphqlChecks = async (): Promise<void> => {
     const fetchedRecipe = fetched.data.getRecipe as { name?: string } | null | undefined;
     check(fetchedRecipe?.name === smokeRecipe.name, "graphql get returns the stored name");
 
-    // 3. Paraphrase search finds it through the same vector index.
-    const search = await graphql(SEARCH_RECIPES_QUERY, { query: "hot and hearty poultry dish" });
+    // 3. Paraphrase search finds it through the same vector index. The
+    //    request asks for the largest page: see paraphraseSearchRequest.
+    const search = await graphql(SEARCH_RECIPES_QUERY, paraphraseSearchRequest());
     check(search.errors.length === 0, "graphql search returns no errors");
     const searchOutput = search.data.searchRecipes as { results?: SearchResult[] } | null;
     const results = searchOutput?.results ?? [];
@@ -817,9 +819,8 @@ const main = async (): Promise<void> => {
     await corsChecks(recipeId);
 
     // 3. Search with a paraphrase sharing no keywords with the recipe text.
-    const search = await request("POST", "/recipes/search", {
-      query: "hot and hearty poultry dish",
-    });
+    //    The request asks for the largest page: see paraphraseSearchRequest.
+    const search = await request("POST", "/recipes/search", paraphraseSearchRequest());
     check(search.status === HTTP_OK, `search returns 200 with no token (got ${search.status})`);
     const results = (search.body.results ?? []) as SearchResult[];
     const match = results.find((result) => result.recipeId === recipeId);
