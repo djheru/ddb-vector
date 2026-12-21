@@ -1084,60 +1084,6 @@
     ]
   },
   {
-    "name": "Baked pasta with broccoli, boiled eggs and scamorza cheese",
-    "cuisine": "italian",
-    "dietary": [],
-    "prepTimeMinutes": 15,
-    "cookTimeMinutes": 30,
-    "servings": 4,
-    "description": "A baked pasta dish layered with broccoli, sliced boiled eggs, diced scamorza cheese, and béchamel, then finished under the grill for a golden top. It is a hearty Italian-style oven pasta that works well as a weeknight main or a make-ahead meal.",
-    "ingredients": [
-      {
-        "name": "pasta",
-        "amount": "1 lb 2",
-        "unit": "oz"
-      },
-      {
-        "name": "broccoli",
-        "amount": "1 lb 2",
-        "unit": "oz"
-      },
-      {
-        "name": "eggs",
-        "amount": "4",
-        "unit": "pieces"
-      },
-      {
-        "name": "scamorza cheese",
-        "amount": "7",
-        "unit": "oz"
-      },
-      {
-        "name": "béchamel",
-        "amount": "14",
-        "unit": "oz"
-      },
-      {
-        "name": "sage (optional)",
-        "amount": "as",
-        "unit": "needed"
-      },
-      {
-        "name": "parmesan cheese (optional)",
-        "amount": "as",
-        "unit": "needed"
-      }
-    ],
-    "steps": [
-      "Bring a large pot of water to the boil, salt it generously (a handful per quart), and cook the pasta.",
-      "Boil the broccoli and eggs for 10 minutes, then drain. Peel and slice the eggs.",
-      "While everything is boiling, dice the scamorza cheese and prepare a baking pan.",
-      "Spread a layer of béchamel on the bottom of the pan, then add a layer of pasta, followed by a layer of broccoli, sliced eggs, diced scamorza, salt, and pepper. Sprinkle with parmesan if using. Repeat the layers until all the ingredients are used.",
-      "Lay sage leaves on top if using.",
-      "Bake in a preheated oven at 350°F for 15–20 minutes, then switch on the grill function and cook for a further 5–10 minutes until the top is golden."
-    ]
-  },
-  {
     "name": "Banana Bread",
     "cuisine": "american",
     "dietary": [],
@@ -7193,6 +7139,80 @@
       "Heat up to 195°F, then let it cool down until it reaches room temperature.",
       "Pour the cheese into the cheesecloth and let the whey drip.",
       "Store in the fridge."
+    ]
+  },
+  {
+    "name": "Creamed Spinach",
+    "cuisine": "french",
+    "dietary": [
+      "vegetarian"
+    ],
+    "prepTimeMinutes": 10,
+    "cookTimeMinutes": 20,
+    "servings": 4,
+    "description": "Creamy spinach side dish that goes great with roast meat.",
+    "ingredients": [
+      {
+        "name": "Butter, softened",
+        "amount": "2",
+        "unit": "tb"
+      },
+      {
+        "name": "Butter, cold",
+        "amount": "2",
+        "unit": "tb"
+      },
+      {
+        "name": "All-purpose flour",
+        "amount": "1",
+        "unit": "tb"
+      },
+      {
+        "name": "Shallots, finely minced",
+        "amount": "2",
+        "unit": "each"
+      },
+      {
+        "name": "Garlic cloves, minced",
+        "amount": "2",
+        "unit": "each"
+      },
+      {
+        "name": "baby spinach (about 16 cups)",
+        "amount": "1",
+        "unit": "lb"
+      },
+      {
+        "name": "salt",
+        "amount": "1/2",
+        "unit": "tsp"
+      },
+      {
+        "name": "Heavy whipping cream",
+        "amount": "1/2",
+        "unit": "cup"
+      },
+      {
+        "name": "grated Parmesan cheese",
+        "amount": "1",
+        "unit": "cup"
+      },
+      {
+        "name": "ground black pepper",
+        "amount": "1",
+        "unit": "tsp"
+      },
+      {
+        "name": "ground nutmeg",
+        "amount": "1",
+        "unit": "pinch"
+      }
+    ],
+    "steps": [
+      "Using a fork, mash 2tb softened butter and 1tb flour to make a smooth paste, set aside",
+      "Melt 2tb butter in dutch oven over medium heat. Add shallot and garlic, cooking till shallot is translucent, 1-2 minutes",
+      "Add spinach and salt, tossing with tongs to coat with butter, shallot and garlic. Cook until wilted, about 4 minutes",
+      "Add cream and bring to a simmer. Stir in flour mixture until incorporated. Cook until cream thickens and clings to spinach, about 3 minutes. Remove from heat and stir in remaining ingredients. Transfer to a warm shallow dish and serve."
     ]
   },
   {

@@ -5,5 +5,5 @@ coverage/
 .DS_Store
 .playwright-mcp/
 
-# Working files of scripts/curate.ts: the snapshot, the stored model answers, the report
-.curation/
+# The default output of `npm run export`: a copy of the catalog of a stage
+scripts/data/catalog.export.json

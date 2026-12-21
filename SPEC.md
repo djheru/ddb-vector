@@ -124,6 +124,7 @@ recipe-catalog-cdk/
 │       └── Wrong Api Key.bru
 ├── scripts/
 │   ├── seed.ts                       # loads scripts/data/catalog.json via the GraphQL API
+│   ├── export.ts                     # writes the catalog of a stage as a seed file (public list)
 │   └── smoke.ts                      # end-to-end sanity checks
 ├── test/
 │   ├── stack.test.ts                 # CDK assertions
@@ -285,6 +286,7 @@ As the reference: conditional `DeleteItem` on `attribute_exists(recipeId)`, `Con
 ## 9. Seed and smoke scripts
 
 - `scripts/seed.ts`: loads the seed file `scripts/data/catalog.json` (a copy of the Prod catalog, in the `RecipeInput` shape) through the GraphQL API (reads `GRAPHQL_URL` and `GRAPHQL_API_KEY` from env). It creates each recipe whose name the stage does not hold, 3 at a time, so a second run creates only what the first run did not. The rules are in `scripts/seeding.ts`. (The first seeder posted ~12 demo recipes and was not idempotent.)
+- `scripts/export.ts`: writes the catalog of a stage as a seed file for `scripts/seed.ts`. It reads the public list (`GET /recipes`, 50 recipes for each request), so it needs no key; with no `API_URL` it reads Prod. The default file is `scripts/data/catalog.export.json` (not in the repository), and `--out=<file>` names another file. A record holds the content of a recipe only (no id, no owner, no rating, no image). The records are in name order and the keys in a fixed order, so an export of a stage that did not change gives the same bytes again. It writes no file when the seeder would refuse a record (a recipe that `validateRecipeInput` refuses, or a name that the stage holds two times). The rules are in `scripts/exporting.ts`.
 - `scripts/smoke.ts`: (1) create a distinctive recipe, (2) get it and assert the embedding is absent, (3) search with a paraphrase of it (no shared keywords) on the largest page (`topK` 25: a stage with a full catalog holds recipes that are closer to the paraphrase, so the default page of 5 does not reach it) and assert it appears with `similarity` above threshold and that results are sorted by `similarity` descending, (4) search with the `cuisine` filter and assert only that cuisine returns, then run the filter probes from `scripts/smoke-filter-probes.ts` and the conflicting-cuisine-filter check (Section 18), (5) update it and assert 200, (6) update a random id and assert 404, (7) delete it. Exit non-zero on any failure.
 
 ## 10. Bruno collection (manual testing)

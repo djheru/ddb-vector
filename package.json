@@ -14,6 +14,7 @@
     "deploy:sandbox": "cdk deploy \"Sandbox-$USER/*\" -c sandbox=$USER",
     "destroy:sandbox": "cdk destroy \"Sandbox-$USER/*\" -c sandbox=$USER",
     "seed": "tsx scripts/seed.ts",
+    "export": "tsx scripts/export.ts",
     "smoke": "tsx scripts/smoke.ts"
   },
   "dependencies": {

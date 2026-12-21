@@ -73,7 +73,8 @@ export type GraphqlSend = (query: string, variables: Record<string, unknown>) =>
 
 export type SeedApi = Pick<SeedPorts, "listRecipeNames" | "createRecipe">;
 
-const nameKey = (name: string): string => name.trim().toLowerCase();
+/** The identity of a recipe in a seed: its name, without regard to letter case. */
+export const nameKey = (name: string): string => name.trim().toLowerCase();
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 

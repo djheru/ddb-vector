@@ -282,62 +282,47 @@ maximum); rotation is manual.
 ## Recipe data
 
 `scripts/data/catalog.json` is the seed file: a list of 470 recipes in the
-`RecipeInput` shape. It is a copy of the Prod catalog on 2026-12-19, after the
+`RecipeInput` shape. It is a copy of the Prod catalog on 2026-12-20, after the
 quality pass and the conversion to US customary units. Each record holds the
-content of a recipe only: no id, no owner, no rating. `npm run seed` loads
+content of a recipe only: no id, no owner, no rating, no image. `npm run seed` loads
 this file into a stage (see Seed and smoke). A test reads the file with the
 validator of the API, so a record that the API would refuse fails `npm test`.
 
-377 of the recipes come from [based.cooking](https://github.com/LukeSmithxyz/based.cooking),
-a collection in the public domain (the Unlicense).
-`scripts/import-based-cooking.ts` converts a local clone of the collection to
-a file in the same shape:
+376 of the recipes come from [based.cooking](https://github.com/LukeSmithxyz/based.cooking),
+a collection in the public domain (the Unlicense). The tools that imported the
+collection, checked the quality of each recipe, and converted the measurements
+are not in the repository. The Git history before 2026-12-20 holds them.
+
+### Export
+
+`npm run export` writes the catalog of a stage as a seed file. It reads the
+public list (`GET /recipes`), so it needs no key and no sign-in, and it changes
+nothing in the stage. With no `API_URL` it reads Prod.
 
 ```bash
-git clone --depth 1 https://github.com/LukeSmithxyz/based.cooking /tmp/based.cooking
-npx tsx scripts/import-based-cooking.ts /tmp/based.cooking
+# Prod -> scripts/data/catalog.export.json (Git does not track this file)
+npm run export
+
+# Prod -> the seed file itself. Read `git diff` before you commit.
+npm run export -- --out=scripts/data/catalog.json
+
+# another stage
+API_URL=https://api.dev.previa.food npm run export
 ```
 
-The import writes `scripts/data/based-cooking.json`. The repository does not
-keep that file: its recipes are in metric units, as they were before the
-quality pass, and `npm run seed` does not read it. A recipe of an import
-reaches a stage only after a person adds it to `catalog.json`. With
-`--existing=scripts/data/catalog.json` the import writes only the recipes
-whose names the catalog does not hold.
+- The records are in name order and the keys of a record are in a fixed order.
+  An export of a stage that did not change gives the same file again, byte for
+  byte. A difference between two exports is a change of a recipe.
+- A record holds the content of a recipe only. The export prints the name of
+  each recipe that has an image in the stage, because a seed file holds no
+  image.
+- The export writes no file when the seeder would refuse a record: a recipe
+  that the validator of the API refuses, or a name that the stage holds two
+  times. It names each such recipe.
+- The list shows a new recipe some moments after its write. Do not run the
+  export at the same time as a load of recipes.
 
-The conversion rules are in `scripts/based-cooking.ts`:
-
-- It never copies the author of a recipe.
-- It removes each sentence that holds a link, a donation request, a
-  contributor credit, or a reference to the source site or to a photo.
-- It leaves out a recipe that credits another cook, another site, or a
-  publication. It does not remove that credit and keep the recipe.
-- It claims no dietary tag. The tags of the collection are not reliable.
-- It gives a recipe with no cuisine tag the cuisine `international`.
-
-- It takes a prep time, a cook time, or a number of servings that a file does
-  not give from `ESTIMATES_BY_SLUG` in `scripts/based-cooking-estimates.ts`.
-  A value of the file comes before an estimate.
-- It replaces a prep time, a cook time, or a number of servings that the text
-  of the same recipe contradicts (`CORRECTIONS_BY_SLUG` in the same file).
-  Each correction names the value that it replaces. When the file gives
-  another value, the converter keeps the value of the file and gives the
-  warning `correction not used`.
-
-Read the report of each run. It lists each recipe that the conversion left
-out, with the reason. Five tables hold the decisions of a person who read the
-collection: `LEFT_OUT_BY_SLUG`, `SOURCE_PATCHES`, and `CUISINE_BY_SLUG` in
-`scripts/based-cooking.ts`, and `ESTIMATES_BY_SLUG` and `CORRECTIONS_BY_SLUG`
-in `scripts/based-cooking-estimates.ts`.
-
-The store writes 0 minutes and 1 serving for a recipe with no value, and the
-site shows that number as a fact. So the report also lists each recipe that
-lacks a prep time, a cook time, or servings. Read such a recipe and add an
-estimate before you add the recipe to the seed file. The rules of the
-estimates and of the corrections are in `scripts/based-cooking-estimates.ts`
-(a wait counts as prep time, a dish with no heat has a cook time of 0).
-
-The script writes a file only. It does not call an API.
+The rules are in `scripts/exporting.ts`.
 
 ## Seed and smoke
 
@@ -563,7 +548,7 @@ that a result returns; this makes the response smaller, but it does not lower
 | `graphql/`                               | GraphQL schema and the shared resolver                         |
 | `web/`                                   | The web application (Vite, React, Tailwind CSS)                |
 | `bruno/`                                 | Manual test collection                                         |
-| `scripts/`                               | `seed.ts`, `smoke.ts`, the test-user wrapper, `deploy-web.ts`, the based.cooking import |
+| `scripts/`                               | `seed.ts`, `export.ts`, `smoke.ts`, the test-user wrapper, `deploy-web.ts` |
 | `test/`                                  | vitest unit tests + CDK assertion tests                        |
 
 ## Scripts
@@ -576,6 +561,7 @@ that a result returns; this makes the response smaller, but it does not lower
 | `npm run deploy:pipeline`                    | One-time workstation deploy of the pipeline          |
 | `npm run deploy:sandbox` / `destroy:sandbox` | Personal sandbox up/down                             |
 | `npm run seed` / `npm run smoke`             | Seed data / end-to-end checks against a deployed API |
+| `npm run export`                             | The catalog of a stage (Prod by default) as a seed file |
 | `npm --prefix web run dev`                   | The web application on a local server                |
 | `npm --prefix web test`                      | Unit tests of the web application                    |
 | `npm --prefix web run test:e2e`              | Playwright specs: Chromium, Firefox, WebKit, a phone |
